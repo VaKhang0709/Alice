@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 from google.genai import _extra_utils, errors, types
 from google.genai.chats import AsyncChat
 
-from config import SAFE_BLOCK_REPLY, SAFETY_SETTINGS, SYSTEM_INSTRUCTION
+from config import (
+    SAFE_BLOCK_REPLY,
+    SAFETY_SETTINGS,
+    SYSTEM_INSTRUCTION,
+    TTS_TIMEOUT_SECONDS,
+)
 import gemini_service as gemini_service_module
 from gemini_service import BiboAssistantService
 from main import app, get_bibo_service
@@ -30,13 +35,17 @@ from tools import (
 # 1. KIỂM TRA CẤU HÌNH AN TOÀN TRẺ EM & SYSTEM INSTRUCTION
 # ==============================================================================
 def test_system_instruction_exact_match() -> None:
-    expected = (
+    # Phần gốc BẮT BUỘC giữ nguyên nguyên văn theo yêu cầu thiết kế ban đầu
+    original = (
         "Bạn là một trợ lý ảo thông minh, thân thiện tên là Bibo, dành cho trẻ em từ 6-10 tuổi. "
         "Hãy luôn trả lời bằng tiếng Việt thật ngắn gọn, dễ hiểu, vui vẻ, mang tính giáo dục. "
         "Tuyệt đối không trả lời các chủ đề người lớn, bạo lực, chính trị. "
         "Nếu trẻ hỏi những điều không phù hợp, hãy khéo léo từ chối và hướng trẻ sang chủ đề học tập."
     )
-    assert SYSTEM_INSTRUCTION == expected
+    assert SYSTEM_INSTRUCTION.startswith(original)
+    # Phần mở rộng tối ưu tốc độ (Bước 2): giới hạn trả lời tối đa 2-3 câu
+    # để Gemini sinh text nhanh hơn và TTS đọc nhanh hơn
+    assert "2-3 câu" in SYSTEM_INSTRUCTION
 
 
 def test_safety_settings_block_low_and_above() -> None:
@@ -473,6 +482,11 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(gemini_service_module, "GEMINI_THINKING_LEVEL", "off")
     service = BiboAssistantService(api_key="fake-key", model_name="gemini-3.8-flash")
     assert service.generation_config.thinking_config is None
+
+
+def test_tts_timeout_is_fast_enough_for_kids() -> None:
+    """Yêu cầu hiệu năng: TTS không được chặn quá 4 giây để bé không phải chờ lâu."""
+    assert TTS_TIMEOUT_SECONDS <= 4.0
 
 
 # ==============================================================================

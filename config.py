@@ -14,15 +14,17 @@ load_dotenv()
 # ==============================================================================
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 
-# Model mặc định: gemini-3.8-flash (model Flash ổn định mới nhất, hỗ trợ Function Calling).
+# Model mặc định: gemini-3.5-flash-lite — model NHANH NHẤT hiện tại mà Google khuyến
+# nghị cho project mới, phù hợp mục tiêu phản hồi trong vài giây cho trẻ em.
 # LƯU Ý QUAN TRỌNG:
-# - Yêu cầu ban đầu dùng gemini-1.5-flash, nhưng Google đã ngừng hỗ trợ model này từ 29/09/2025.
+# - gemini-1.5-flash ngừng hỗ trợ 29/09/2025; gemini-2.0-flash ngừng hỗ trợ 01/06/2026
+#   — gọi 2 model này đều báo lỗi 404.
 # - KHÔNG dùng alias "gemini-flash-latest": SDK google-genai v3.x mặc định gọi API v1,
-#   trong khi các alias -latest chỉ tồn tại trên v1beta nên sẽ báo lỗi 404.
-# - Nếu gemini-3.8-flash báo 503 (quá tải trên gói miễn phí), hãy đổi sang gemini-3.5-flash-lite.
+#   trong khi các alias -latest chỉ tồn tại trên v1beta nên cũng báo 404.
+# - Muốn câu trả lời trình bày đẹp/giọng tự nhiên hơn (chậm hơn chút): đổi sang gemini-3.8-flash.
 # Có thể đổi nhanh qua biến môi trường GEMINI_MODEL trong file .env (không cần sửa code),
 # nhưng nhớ KHỞI ĐỘNG LẠI server sau khi sửa .env.
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
 # Mức "suy nghĩ" (thinking) của model Gemini 3.x: low | medium | high | off.
 # Mặc định "low" để Bibo trả lời nhanh cho trẻ em (giảm độ trễ đáng kể so với mức mặc định
@@ -37,7 +39,8 @@ SYSTEM_INSTRUCTION: str = (
     "Bạn là một trợ lý ảo thông minh, thân thiện tên là Bibo, dành cho trẻ em từ 6-10 tuổi. "
     "Hãy luôn trả lời bằng tiếng Việt thật ngắn gọn, dễ hiểu, vui vẻ, mang tính giáo dục. "
     "Tuyệt đối không trả lời các chủ đề người lớn, bạo lực, chính trị. "
-    "Nếu trẻ hỏi những điều không phù hợp, hãy khéo léo từ chối và hướng trẻ sang chủ đề học tập."
+    "Nếu trẻ hỏi những điều không phù hợp, hãy khéo léo từ chối và hướng trẻ sang chủ đề học tập. "
+    "Mỗi câu trả lời chỉ dài tối đa 2-3 câu thôi nhé."
 )
 
 # ==============================================================================
@@ -94,4 +97,6 @@ TTS_VOICE: str = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural").strip()
 TTS_FALLBACK_VOICE: str = os.getenv("TTS_FALLBACK_VOICE", "vi-VN-NamMinhNeural").strip()
 TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
 TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "20"))
+# Tối đa 4 giây mỗi giọng: nếu Microsoft không phản hồi kịp thì bỏ qua audio,
+# trả về chữ ngay để bé không phải chờ (yêu cầu hiệu năng: phản hồi nhanh cho trẻ em)
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "4"))

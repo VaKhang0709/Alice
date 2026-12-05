@@ -10,6 +10,8 @@ Tính năng chính:
 
 from __future__ import annotations
 
+import logging
+import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 
@@ -20,6 +22,14 @@ from pydantic import BaseModel, Field, field_validator
 from config import MAX_MESSAGE_LENGTH
 from gemini_service import BiboAssistantService, BiboServiceError
 from tts_service import text_to_speech_base64
+
+# Logger riêng cho Bibo, in ra console của uvicorn để dễ quan sát hiệu năng
+logger = logging.getLogger("bibo")
+logger.setLevel(logging.INFO)
+if not logger.handlers:
+    _console_handler = logging.StreamHandler()
+    _console_handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.addHandler(_console_handler)
 
 
 # ==============================================================================
@@ -186,6 +196,9 @@ async def chat_with_bibo(
     - `get_current_time`: Xem ngày và giờ hiện tại.
     - `search_vietnamese_wikipedia`: Tra cứu kiến thức trên Wikipedia tiếng Việt.
     """
+    # Bắt đầu bấm giờ toàn bộ request để đo hiệu năng (profiling)
+    request_start = time.perf_counter()
+
     try:
         result = await service.chat(
             message=payload.message,
@@ -194,9 +207,27 @@ async def chat_with_bibo(
     except BiboServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
+    # Thời gian Gemini xử lý (bao gồm cả thời gian chạy các công cụ Function Calling)
+    gemini_seconds = time.perf_counter() - request_start
+
     # Tổng hợp giọng nói cho câu trả lời (edge-tts, giọng vi-VN-HoaiMyNeural).
-    # Nếu TTS gặp sự cố, hàm trả về None và API vẫn trả kết quả bình thường.
+    # Nếu TTS gặp sự cố hoặc quá TTS_TIMEOUT_SECONDS (mặc định 4s), hàm trả về None
+    # và API vẫn trả kết quả ngay — bé không phải chờ lâu.
+    tts_start = time.perf_counter()
     audio_base64 = await text_to_speech_base64(result.reply)
+    tts_seconds = time.perf_counter() - tts_start
+
+    total_seconds = time.perf_counter() - request_start
+
+    # In log đo hiệu năng ra terminal Backend để dễ dàng xác định bottleneck
+    logger.info(
+        "⏱️  /chat | Gemini (gồm tools): %.2fs | TTS: %.2fs | Tổng: %.2fs | tools=%s | audio=%s",
+        gemini_seconds,
+        tts_seconds,
+        total_seconds,
+        ", ".join(result.tools_used) if result.tools_used else "không",
+        "có" if audio_base64 else "không",
+    )
 
     return ChatResponse(
         reply=result.reply,

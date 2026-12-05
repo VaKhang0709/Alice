@@ -72,15 +72,15 @@ Mở file `.env` và điền khóa của bạn:
 
 ```env
 GEMINI_API_KEY=your_actual_gemini_api_key
-GEMINI_MODEL=gemini-3.8-flash
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 > **Lưu ý quan trọng về model Gemini (cập nhật 11/2026):**
-> Yêu cầu ban đầu của dự án là `gemini-1.5-flash`, nhưng Google đã chính thức ngừng hỗ trợ model này trên Gemini API từ ngày **29/09/2025** (gọi sẽ báo lỗi `404`). Ngoài ra, **đừng dùng alias `gemini-flash-latest`**: SDK `google-genai` v3.x mặc định gọi API `v1`, trong khi các alias `-latest` chỉ tồn tại trên `v1beta` nên cũng báo `404`.
+> Yêu cầu ban đầu của dự án là `gemini-1.5-flash`, nhưng model này đã ngừng hỗ trợ từ **29/09/2025**; `gemini-2.0-flash` cũng đã ngừng từ **01/06/2026** (gọi đều báo lỗi `404`). Ngoài ra, **đừng dùng alias `gemini-flash-latest`**: SDK `google-genai` v3.x mặc định gọi API `v1`, trong khi các alias `-latest` chỉ tồn tại trên `v1beta` nên cũng báo `404`.
 >
-> Hãy dùng tên model ổn định cụ thể: **`gemini-3.8-flash`** (khuyên dùng) hoặc **`gemini-3.5-flash-lite`** (dự phòng khi 3.8 báo `503` quá tải trên gói miễn phí). Sau khi đổi `GEMINI_MODEL` trong `.env`, nhớ **khởi động lại server**.
+> Hãy dùng tên model ổn định cụ thể: **`gemini-3.5-flash-lite`** (mặc định — nhanh nhất, Google khuyến nghị cho project mới) hoặc **`gemini-3.8-flash`** (trình bày đẹp hơn nhưng chậm hơn). Sau khi đổi `GEMINI_MODEL` trong `.env`, nhớ **khởi động lại server**.
 >
-> **Về tốc độ phản hồi:** `gemini-3.8-flash` mặc định "suy nghĩ" (thinking) sâu nên có thể mất ~30 giây/câu trả lời. Project đã đặt sẵn `GEMINI_THINKING_LEVEL=low` trong `.env` để Bibo phản hồi nhanh hơn nhiều (phù hợp trẻ em). Đổi thành `medium`/`high` nếu muốn lý luận kỹ hơn, hoặc `off` để model tự quyết định. Lưu ý: `gemini-3.5-flash-lite` nhanh nhưng đôi khi trả công thức toán dạng LaTeX (`$25 \times 4$`) — khó đọc với trẻ em hơn `gemini-3.8-flash`.
+> **Về tốc độ phản hồi (tối ưu cho trẻ em):** project đã tối ưu sẵn gồm `GEMINI_THINKING_LEVEL=low` (giảm thời gian "suy nghĩ" của model), system instruction giới hạn trả lời **tối đa 2-3 câu**, và `TTS_TIMEOUT_SECONDS=4` (quá 4 giây chưa có giọng nói thì trả về chữ ngay, không bắt bé chờ). Xem log `⏱️ /chat | Gemini... | TTS... | Tổng...` trong terminal Backend để biết chính xác thời gian từng bước.
 
 ### 4. Khởi chạy Backend FastAPI
 

@@ -3,6 +3,7 @@ import { chatWithBibo, resetSession } from "./api";
 import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
+import { playBlip, playPop } from "./utils/sound";
 
 // API nhận diện giọng nói của trình duyệt (Chrome/Edge hỗ trợ tốt nhất)
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -74,6 +75,10 @@ export default function App() {
       const text = rawText.trim();
       if (!text || status === "thinking") return;
 
+      // PHẢN HỒI TỨC THÌ: "bíp" nhẹ để bé biết hệ thống đã nhận câu hỏi,
+      // đồng thời bong bóng "Bibo đang suy nghĩ..." hiện ra ngay (không chờ mạng)
+      playBlip();
+
       // Nếu đang nghe thì dừng micro lại trước khi gửi
       recognitionRef.current?.stop();
       setStatus("thinking");
@@ -103,6 +108,7 @@ export default function App() {
         ]);
 
         // Tự động phát giọng nói của Bibo ngay khi nhận được
+        playPop(); // "ting" báo Bibo vừa trả lời xong
         if (data.audio_base64) {
           playAudio(data.audio_base64);
         }
@@ -171,6 +177,7 @@ export default function App() {
 
     recognitionRef.current = recognition;
     recognition.start();
+    playBlip(); // "bíp" báo micro đã bật, bé bắt đầu nói được rồi
     setStatus("listening");
   }, [sendMessage, speechSupported, status]);
 

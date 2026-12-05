@@ -94,6 +94,10 @@ async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]
         voice,
         rate=TTS_RATE,
         pitch=TTS_PITCH,
+        # Giảm retry nội bộ của edge-tts để thất bại thật nhanh (fail-fast),
+        # nhường thời gian cho giọng dự phòng — trẻ em không nên chờ lâu
+        max_retries=1,
+        retry_delay=0.5,
     )
     audio_bytes = bytearray()
     async for chunk in communicate.stream():
