@@ -599,3 +599,23 @@ def test_cors_allows_vite_and_cra_dev_servers() -> None:
             )
             assert resp.status_code == 200
             assert resp.headers["access-control-allow-origin"] == origin
+
+
+def test_text_to_speech_fallback_voice_when_primary_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Khi giọng chính (HoaiMy) bị dịch vụ từ chối, phải tự động đổi sang giọng dự phòng."""
+
+    class _PrimaryFailsCommunicate:
+        def __init__(self, text: str, voice: str, **kwargs: Any) -> None:
+            self.voice = voice
+
+        async def stream(self):
+            if self.voice == "vi-VN-HoaiMyNeural":
+                raise RuntimeError("giọng chính đang quá tải")
+            yield {"type": "audio", "data": b"fallback-audio"}
+
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _PrimaryFailsCommunicate)
+    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
+    expected = "data:audio/mp3;base64," + _base64.b64encode(b"fallback-audio").decode()
+    assert result == expected

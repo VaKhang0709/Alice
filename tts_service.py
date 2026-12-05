@@ -25,7 +25,13 @@ from typing import Optional
 
 import edge_tts
 
-from config import TTS_PITCH, TTS_RATE, TTS_TIMEOUT_SECONDS, TTS_VOICE
+from config import (
+    TTS_FALLBACK_VOICE,
+    TTS_PITCH,
+    TTS_RATE,
+    TTS_TIMEOUT_SECONDS,
+    TTS_VOICE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,11 +87,11 @@ def clean_text_for_speech(text: str) -> str:
     return cleaned
 
 
-async def _synthesize_to_data_url(speech_text: str) -> Optional[str]:
-    """Gọi edge-tts tổng hợp MP3 và mã hóa Base64 Data URL."""
+async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]:
+    """Gọi edge-tts tổng hợp MP3 và mã hóa Base64 Data URL với một giọng cụ thể."""
     communicate = edge_tts.Communicate(
         speech_text,
-        TTS_VOICE,
+        voice,
         rate=TTS_RATE,
         pitch=TTS_PITCH,
     )
@@ -117,14 +123,21 @@ async def text_to_speech_base64(text: str) -> Optional[str]:
     if not speech_text:
         return None
 
-    try:
-        return await asyncio.wait_for(
-            _synthesize_to_data_url(speech_text),
-            timeout=TTS_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        logger.warning("TTS quá thời gian chờ (%.1fs).", TTS_TIMEOUT_SECONDS)
-        return None
-    except Exception:
-        logger.exception("Không thể tạo giọng nói cho câu trả lời của Bibo.")
-        return None
+    # Thử lần lượt giọng chính rồi giọng dự phòng. Dịch vụ Microsoft đôi khi quá tải
+    # hoặc từ chối theo từng giọng cụ thể — đổi giọng thường thành công ngay lập tức.
+    # (dict.fromkeys để loại trùng nếu người dùng đặt 2 giọng giống nhau, vẫn giữ thứ tự)
+    for voice in dict.fromkeys((TTS_VOICE, TTS_FALLBACK_VOICE)):
+        try:
+            return await asyncio.wait_for(
+                _synthesize_to_data_url(speech_text, voice),
+                timeout=TTS_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "TTS giọng %s quá thời gian chờ (%.1fs).", voice, TTS_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            logger.warning("TTS giọng %s thất bại: %s", voice, exc)
+
+    logger.error("TTS thất bại với tất cả giọng khả dụng — trả về chỉ văn bản.")
+    return None

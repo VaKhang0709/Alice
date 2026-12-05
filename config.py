@@ -90,6 +90,8 @@ DEFAULT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 # Giọng nữ tiếng Việt "vi-VN-HoaiMyNeural": ấm áp, phát âm rõ ràng, phù hợp trẻ em.
 # Một số giọng tiếng Việt khác có thể thử: vi-VN-NamMinhNeural (nam).
 TTS_VOICE: str = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural").strip()
+# Giọng dự phòng tự động dùng khi giọng chính bị dịch vụ Microsoft từ chối/quá tải
+TTS_FALLBACK_VOICE: str = os.getenv("TTS_FALLBACK_VOICE", "vi-VN-NamMinhNeural").strip()
 TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
 TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
 TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "20"))
