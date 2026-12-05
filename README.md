@@ -68,10 +68,15 @@ GEMINI_MODEL=gemini-1.5-flash
 ### 4. Khởi chạy Backend FastAPI
 
 ```bash
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+uvicorn main:app --reload
 ```
 
-Sau khi chạy, mở trình duyệt tại `http://localhost:8000/docs` để thử trực tiếp trên Swagger UI.
+> Mặc định server lắng nghe tại `127.0.0.1:8000` (chỉ truy cập từ chính máy của bạn).
+> Nếu cần cho thiết bị khác trong cùng mạng truy cập, dùng thêm `--host 0.0.0.0`.
+>
+> **Lưu ý:** `0.0.0.0` chỉ là địa chỉ *lắng nghe* của server, **không phải địa chỉ để gõ vào trình duyệt** — gõ `http://0.0.0.0:8000` vào trình duyệt sẽ báo lỗi `ERR_ADDRESS_INVALID`.
+
+Sau khi chạy, mở trình duyệt tại `http://localhost:8000/docs` (hoặc `http://127.0.0.1:8000/docs`) để thử trực tiếp trên Swagger UI.
 
 ## Ví dụ gọi API `/chat`
 
