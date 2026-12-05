@@ -83,3 +83,13 @@ MAX_CHAT_SESSIONS: int = 500         # Số phiên hội thoại lưu tối đa 
 MAX_TOOL_CALL_ROUNDS: int = 5        # Giới hạn số vòng gọi công cụ tự động (AFC) mỗi lượt
 WIKIPEDIA_TIMEOUT_SECONDS: float = 8.0
 DEFAULT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
+
+# ==============================================================================
+# 5. CẤU HÌNH TEXT-TO-SPEECH (GIỌNG NÓI CHO BIBO QUA EDGE-TTS)
+# ==============================================================================
+# Giọng nữ tiếng Việt "vi-VN-HoaiMyNeural": ấm áp, phát âm rõ ràng, phù hợp trẻ em.
+# Một số giọng tiếng Việt khác có thể thử: vi-VN-NamMinhNeural (nam).
+TTS_VOICE: str = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural").strip()
+TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
+TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "20"))

@@ -1,6 +1,6 @@
-# Bibo — Backend Trợ Lý Ảo AI Tiếng Việt Cho Trẻ Em (6–10 Tuổi)
+# Bibo — Trợ Lý Ảo AI Tiếng Việt Cho Trẻ Em (6–10 Tuổi)
 
-Backend viết bằng **Python + FastAPI + Google Gemini API (`google-genai`)** xây dựng trợ lý ảo **Bibo** an toàn, vui vẻ, giàu tính giáo dục cho trẻ em Việt Nam từ 6 đến 10 tuổi.
+Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`google-genai`)** và **Frontend React + Vite + Tailwind CSS**, xây dựng trợ lý ảo **Bibo** an toàn, vui vẻ, giàu tính giáo dục cho trẻ em Việt Nam từ 6 đến 10 tuổi — có thể trò chuyện bằng cả **giọng nói** lẫn **văn bản**.
 
 ## Tính năng chính
 
@@ -11,20 +11,33 @@ Backend viết bằng **Python + FastAPI + Google Gemini API (`google-genai`)** 
    - `calculate_math`: Tính toán biểu thức toán học an toàn bằng cây cú pháp AST (không dùng `eval()`).
    - `get_current_time`: Lấy thứ, ngày/tháng/năm và giờ hiện tại theo giờ Việt Nam (`Asia/Ho_Chi_Minh`) hoặc múi giờ khác.
    - `search_vietnamese_wikipedia`: Tra cứu và tóm tắt kiến thức từ Wikipedia tiếng Việt (`vi.wikipedia.org`).
+5. **Giọng nói Text-to-Speech (`edge-tts`)**: Câu trả lời của Bibo được chuyển thành giọng nữ tiếng Việt `vi-VN-HoaiMyNeural` (MP3) và trả về dạng Base64 Data URL trong trường `audio_base64` — Frontend phát trực tiếp bằng HTML5 Audio, không cần lưu file trên server.
+6. **Giao diện Web cho bé (`frontend/`)**: React + Vite + Tailwind CSS với micro nhận diện giọng nói tiếng Việt (STT), hiệu ứng sóng âm khi lắng nghe, tự động phát giọng Bibo và bong bóng chat vui nhộn.
 
 ## Cấu trúc thư mục
 
 ```text
 .
 ├── main.py              # Khởi tạo FastAPI và các endpoint (/, /health, /chat)
-├── config.py            # Biến môi trường, system_instruction, safety_settings
+├── config.py            # Biến môi trường, system_instruction, safety_settings, TTS
 ├── tools.py             # 3 hàm Function Calling (toán học, thời gian, Wikipedia)
 ├── gemini_service.py    # Kết nối Google Gemini API, quản lý session & bộ lọc an toàn
+├── tts_service.py       # Text-to-Speech edge-tts -> MP3 -> Base64 Data URL
 ├── requirements.txt     # Danh sách thư viện Python cần cài đặt
 ├── .env.example         # File mẫu biến môi trường
 ├── pytest.ini           # Cấu hình kiểm thử pytest
-└── tests/
-    └── test_app.py      # Bộ test tự động cho tools, safety settings và /chat
+├── tests/
+│   └── test_app.py      # Bộ test tự động cho tools, safety settings, TTS và /chat
+└── frontend/            # Giao diện Web React + Vite + Tailwind CSS cho trẻ em
+    ├── package.json     # Dependencies & scripts (dev/build)
+    ├── vite.config.js   # Cấu hình Vite + Tailwind v4
+    ├── index.html       # Trang HTML gốc (font Baloo 2, favicon 🐥)
+    └── src/
+        ├── main.jsx     # Entry point React
+        ├── App.jsx      # Component chính: quản lý chat, STT, phát audio
+        ├── api.js       # Gọi API Backend /chat
+        ├── index.css    # Tailwind v4 + hiệu ứng tùy chỉnh (sóng âm, bong bóng...)
+        └── components/  # MicButton, ChatBubble, StatusIndicator
 ```
 
 ## Hướng dẫn cài đặt & chạy
@@ -82,6 +95,25 @@ uvicorn main:app --reload
 
 Sau khi chạy, mở trình duyệt tại `http://localhost:8000/docs` (hoặc `http://127.0.0.1:8000/docs`) để thử trực tiếp trên Swagger UI.
 
+### 5. Khởi chạy Frontend (React + Vite)
+
+> Yêu cầu: **Node.js 18+** (tải tại [nodejs.org](https://nodejs.org)). Backend ở Bước 4 phải đang chạy.
+
+```bash
+cd frontend
+npm install       # Cài đặt thư viện (chỉ cần làm 1 lần đầu)
+npm run dev       # Khởi chạy giao diện tại http://localhost:5173
+```
+
+Mở trình duyệt **Chrome hoặc Edge** (để dùng được micro nhận diện giọng nói) tại `http://localhost:5173` và bắt đầu trò chuyện với Bibo:
+
+- 🎤 **Bấm nút micro to tròn** → nói câu hỏi bằng tiếng Việt → Bibo tự trả lời và **đọc to** câu trả lời.
+- ⌨️ Hoặc **gõ chữ** vào khung bên dưới rồi bấm Gửi.
+- 🔊 Bấm **"Nghe lại"** trên bong bóng của Bibo để phát lại giọng nói.
+- ✨ **"Chơi lại từ đầu"** để bắt đầu cuộc trò chuyện mới.
+
+Nếu Backend chạy ở địa chỉ khác, tạo file `frontend/.env` từ `frontend/.env.example` và sửa `VITE_API_URL` cho đúng.
+
 ## Ví dụ gọi API `/chat`
 
 ```bash
@@ -100,6 +132,8 @@ curl -X POST http://localhost:8000/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "Mặt Trời là gì vậy Bibo?", "session_id": "be-an"}'
 ```
+
+Response trả về gồm: `reply` (chữ), `audio_base64` (giọng nói Bibo dạng `data:audio/mp3;base64,...`), `session_id`, `blocked` và `tools_used`.
 
 ## Chạy kiểm thử tự động
 

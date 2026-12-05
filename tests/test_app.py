@@ -4,6 +4,7 @@ Bộ kiểm thử tự động cho Backend trợ lý ảo AI tiếng Việt Bibo
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -472,3 +473,129 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(gemini_service_module, "GEMINI_THINKING_LEVEL", "off")
     service = BiboAssistantService(api_key="fake-key", model_name="gemini-3.8-flash")
     assert service.generation_config.thinking_config is None
+
+
+# ==============================================================================
+# 10. KIỂM TRA DỊCH VỤ TEXT-TO-SPEECH (EDGE-TTS -> BASE64)
+# ==============================================================================
+import base64 as _base64
+
+import tts_service
+
+
+@pytest.fixture(autouse=True)
+def _stub_tts_for_endpoint_tests(monkeypatch: pytest.MonkeyPatch):
+    """Chặn mọi cuộc gọi TTS thật trong test endpoint (edge-tts cần mạng ngoài)."""
+    async def _fake_tts(text: str):
+        return None
+
+    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+
+
+def test_clean_text_for_speech_strips_markdown_latex_emoji() -> None:
+    raw = "**Phép tính:** $25 \\times 4 = 100$ nhé bé! 🎉😊 Xem [tại đây](https://example.com) `code`"
+    cleaned = tts_service.clean_text_for_speech(raw)
+    # Không còn ký hiệu Markdown / LaTeX / emoji trong văn bản đọc
+    for bad_char in ("*", "$", "`", "🎉", "😊"):
+        assert bad_char not in cleaned
+    # Ký hiệu LaTeX được đọc thành lời tiếng Việt
+    assert "nhân" in cleaned
+    # Link Markdown chỉ giữ lại phần chữ
+    assert "tại đây" in cleaned
+    assert "https://example.com" not in cleaned
+
+
+class _FakeCommunicate:
+    """Giả lập edge_tts.Communicate: stream ra 2 gói audio MP3 giả."""
+
+    captured: dict[str, Any] = {}
+
+    def __init__(self, text: str, voice: str, **kwargs: Any) -> None:
+        _FakeCommunicate.captured = {"text": text, "voice": voice, **kwargs}
+
+    async def stream(self):
+        yield {"type": "audio", "data": b"fake-mp3-part1-"}
+        yield {"type": "WordBoundary", "offset": 0}  # metadata phải bị bỏ qua
+        yield {"type": "audio", "data": b"part2"}
+
+
+class _BrokenCommunicate:
+    """Giả lập edge-tts gặp sự cố mạng."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    async def stream(self):
+        raise RuntimeError("không có kết nối mạng")
+        yield  # đảm bảo đây là async generator
+
+
+def test_text_to_speech_base64_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé! **Hôm nay** học toán nhé 🎈"))
+    assert result is not None
+    assert result.startswith("data:audio/mp3;base64,")
+    # Giải mã Base64 phải ra đúng dữ liệu MP3 giả đã ghép
+    decoded = _base64.b64decode(result.split(",", 1)[1])
+    assert decoded == b"fake-mp3-part1-part2"
+    # Phải dùng đúng giọng nữ tiếng Việt HoaiMy và văn bản đã được làm sạch
+    assert _FakeCommunicate.captured["voice"] == "vi-VN-HoaiMyNeural"
+    assert "*" not in _FakeCommunicate.captured["text"]
+    assert "🎈" not in _FakeCommunicate.captured["text"]
+
+
+def test_text_to_speech_base64_failure_and_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _BrokenCommunicate)
+    # Lỗi mạng -> trả None (không làm hỏng endpoint /chat)
+    assert asyncio.run(tts_service.text_to_speech_base64("Xin chào")) is None
+    # Văn bản rỗng / toàn emoji -> None
+    assert asyncio.run(tts_service.text_to_speech_base64("   ")) is None
+    assert asyncio.run(tts_service.text_to_speech_base64("🎉🎈")) is None
+
+
+def test_chat_endpoint_returns_audio_base64(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Endpoint /chat phải kèm audio_base64 (Data URL) trong response khi TTS thành công."""
+    fake_audio_url = "data:audio/mp3;base64,RkFLRU1QMw=="
+
+    async def _fake_tts(text: str) -> str:
+        return fake_audio_url
+
+    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+
+    simple_response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Chào bé yêu của Bibo!")],
+                ),
+                finish_reason=types.FinishReason.STOP,
+            )
+        ]
+    )
+    service, _ = _make_mock_service([simple_response])
+    app.dependency_overrides[get_bibo_service] = lambda: service
+    try:
+        with TestClient(app) as client:
+            resp = client.post("/chat", json={"message": "Chào Bibo!"})
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["reply"] == "Chào bé yêu của Bibo!"
+            assert data["audio_base64"] == fake_audio_url
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_cors_allows_vite_and_cra_dev_servers() -> None:
+    """CORS phải cho phép origin http://localhost:5173 (Vite) và http://localhost:3000."""
+    with TestClient(app) as client:
+        for origin in ("http://localhost:5173", "http://localhost:3000"):
+            resp = client.options(
+                "/chat",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                },
+            )
+            assert resp.status_code == 200
+            assert resp.headers["access-control-allow-origin"] == origin

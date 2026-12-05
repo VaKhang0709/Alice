@@ -1,0 +1,13 @@
+# Dependencies (thư mục cài đặt node_modules rất nặng, không đẩy lên Git)
+node_modules/
+
+# Build production
+dist/
+
+# Biến môi trường cục bộ
+.env
+.env.local
+
+# Log & cache
+*.log
+.vite/

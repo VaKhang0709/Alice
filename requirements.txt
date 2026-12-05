@@ -16,3 +16,6 @@ tzdata>=2024.1
 
 # Kiểm thử tự động (tuỳ chọn cho môi trường phát triển)
 pytest>=8.0.0
+
+# Chuyển văn bản thành giọng nói tiếng Việt (Text-to-Speech) cho Bibo
+edge-tts>=7.0.0

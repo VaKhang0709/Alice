@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from config import MAX_MESSAGE_LENGTH
 from gemini_service import BiboAssistantService, BiboServiceError
+from tts_service import text_to_speech_base64
 
 
 # ==============================================================================
@@ -53,10 +54,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Bật CORS để Frontend (Web / Mobile app) dễ dàng kết nối
+# Bật CORS để Frontend (Web / Mobile app) dễ dàng kết nối.
+# Cho phép rõ ràng các origin của Frontend dev server (tránh dùng "*" để an toàn hơn):
+# - http://localhost:5173 : React + Vite (mặc định)
+# - http://localhost:3000 : React CRA / Next.js (phổ biến khác)
+ALLOWED_ORIGINS = [
+    "http://localhost:5173",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:3000",
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -109,6 +119,14 @@ class ChatResponse(BaseModel):
     """Dữ liệu đầu ra trả về từ endpoint /chat."""
 
     reply: str = Field(..., description="Câu trả lời bằng tiếng Việt từ trợ lý ảo Bibo.")
+    audio_base64: Optional[str] = Field(
+        default=None,
+        description=(
+            "Giọng nói của Bibo dưới dạng Data URL Base64 (data:audio/mp3;base64,...). "
+            "Frontend có thể phát trực tiếp bằng HTML5 Audio. "
+            "Có thể null nếu dịch vụ TTS tạm thời gặp sự cố."
+        ),
+    )
     session_id: str = Field(..., description="Mã phiên hội thoại hiện tại.")
     blocked: bool = Field(
         default=False,
@@ -176,8 +194,13 @@ async def chat_with_bibo(
     except BiboServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
+    # Tổng hợp giọng nói cho câu trả lời (edge-tts, giọng vi-VN-HoaiMyNeural).
+    # Nếu TTS gặp sự cố, hàm trả về None và API vẫn trả kết quả bình thường.
+    audio_base64 = await text_to_speech_base64(result.reply)
+
     return ChatResponse(
         reply=result.reply,
+        audio_base64=audio_base64,
         session_id=result.session_id,
         blocked=result.blocked,
         tools_used=result.tools_used,

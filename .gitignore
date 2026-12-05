@@ -26,3 +26,8 @@ htmlcov/
 .vscode/
 .idea/
 .DS_Store
+
+# Node.js / Frontend (React + Vite)
+node_modules/
+dist/
+*.local
