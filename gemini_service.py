@@ -23,6 +23,7 @@ from google.genai import errors, types
 from config import (
     GEMINI_API_KEY,
     GEMINI_MODEL,
+    GEMINI_THINKING_LEVEL,
     MAX_CHAT_SESSIONS,
     MAX_TOOL_CALL_ROUNDS,
     SAFE_BLOCK_REPLY,
@@ -77,6 +78,13 @@ class BiboAssistantService:
         self.model_name = (model_name if model_name is not None else GEMINI_MODEL).strip()
         self._client: Optional[genai.Client] = client
 
+        # Chỉ gửi thinking_config khi người dùng không tắt (off/none/rỗng).
+        # Mức "low" giúp Bibo trả lời nhanh — quan trọng với trẻ em 6-10 tuổi
+        # vì mức thinking mặc định của Gemini 3.x có thể mất tới ~30 giây/câu.
+        thinking_config: Optional[types.ThinkingConfig] = None
+        if GEMINI_THINKING_LEVEL and GEMINI_THINKING_LEVEL not in {"off", "none"}:
+            thinking_config = types.ThinkingConfig(thinking_level=GEMINI_THINKING_LEVEL)
+
         # Cấu hình chuẩn dùng chung cho mọi phiên trò chuyện của Bibo
         self._generation_config = types.GenerateContentConfig(
             system_instruction=SYSTEM_INSTRUCTION,
@@ -84,6 +92,7 @@ class BiboAssistantService:
             tools=BIBO_TOOLS,
             temperature=0.7,
             max_output_tokens=512,
+            thinking_config=thinking_config,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(
                 maximum_remote_calls=MAX_TOOL_CALL_ROUNDS,
             ),

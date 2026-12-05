@@ -24,6 +24,12 @@ GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 # nhưng nhớ KHỞI ĐỘNG LẠI server sau khi sửa .env.
 GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 
+# Mức "suy nghĩ" (thinking) của model Gemini 3.x: low | medium | high | off.
+# Mặc định "low" để Bibo trả lời nhanh cho trẻ em (giảm độ trễ đáng kể so với mức mặc định
+# của model, vốn có thể mất ~30 giây mỗi câu). Đặt GEMINI_THINKING_LEVEL=off để không
+# gửi cấu hình này (model tự quyết định mức suy nghĩ, chậm hơn nhưng lý luận kỹ hơn).
+GEMINI_THINKING_LEVEL: str = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
+
 # ==============================================================================
 # 2. SYSTEM INSTRUCTION (ĐỊNH HÌNH TÍNH CÁCH & QUY TẮC AN TOÀN CHO BIBO)
 # ==============================================================================

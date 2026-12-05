@@ -14,6 +14,7 @@ from google.genai import _extra_utils, errors, types
 from google.genai.chats import AsyncChat
 
 from config import SAFE_BLOCK_REPLY, SAFETY_SETTINGS, SYSTEM_INSTRUCTION
+import gemini_service as gemini_service_module
 from gemini_service import BiboAssistantService
 from main import app, get_bibo_service
 from tools import (
@@ -453,3 +454,21 @@ def test_chat_endpoint_missing_api_key_and_404_model_error() -> None:
             assert "GEMINI_MODEL" in resp.json()["detail"]
     finally:
         app.dependency_overrides.clear()
+
+
+# ==============================================================================
+# 9. KIỂM TRA CẤU HÌNH THINKING LEVEL (TỐI ƯU TỐC ĐỘ PHẢN HỒI CHO TRẺ EM)
+# ==============================================================================
+def test_thinking_level_low_by_default() -> None:
+    """Mặc định GEMINI_THINKING_LEVEL=low phải được gắn vào GenerateContentConfig."""
+    service = BiboAssistantService(api_key="fake-key", model_name="gemini-3.8-flash")
+    thinking_config = service.generation_config.thinking_config
+    assert thinking_config is not None
+    assert thinking_config.thinking_level == types.ThinkingLevel.LOW
+
+
+def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Khi GEMINI_THINKING_LEVEL=off thì không gửi thinking_config (model tự quyết định)."""
+    monkeypatch.setattr(gemini_service_module, "GEMINI_THINKING_LEVEL", "off")
+    service = BiboAssistantService(api_key="fake-key", model_name="gemini-3.8-flash")
+    assert service.generation_config.thinking_config is None
