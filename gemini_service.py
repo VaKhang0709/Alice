@@ -230,9 +230,11 @@ class BiboAssistantService:
                 if status == 404:
                     raise BiboServiceError(
                         f"Model '{self.model_name}' không khả dụng trên Gemini API (404). "
-                        "Lưu ý: Google đã ngừng hỗ trợ 'gemini-1.5-flash' từ 29/09/2025. "
-                        "Hãy cập nhật GEMINI_MODEL trong file .env sang model Flash mới "
-                        "(ví dụ: gemini-flash-latest hoặc gemini-3.8-flash).",
+                        "Lưu ý: 'gemini-1.5-flash' đã bị Google ngừng hỗ trợ từ 29/09/2025, "
+                        "và các alias '-latest' (như gemini-flash-latest) không hoạt động "
+                        "với SDK google-genai v3.x. Hãy cập nhật GEMINI_MODEL trong file .env "
+                        "sang model ổn định mới (ví dụ: gemini-3.8-flash hoặc "
+                        "gemini-3.5-flash-lite) rồi khởi động lại server.",
                         status_code=502,
                     ) from exc
                 if status in (401, 403):

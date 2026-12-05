@@ -59,11 +59,13 @@ Mở file `.env` và điền khóa của bạn:
 
 ```env
 GEMINI_API_KEY=your_actual_gemini_api_key
-GEMINI_MODEL=gemini-1.5-flash
+GEMINI_MODEL=gemini-3.8-flash
 ```
 
-> **Lưu ý quan trọng về model `gemini-1.5-flash`:**
-> Code giữ mặc định `GEMINI_MODEL=gemini-1.5-flash` đúng theo yêu cầu ban đầu. Tuy nhiên, Google đã chính thức ngừng hỗ trợ dòng `gemini-1.5-flash` trên Gemini API từ ngày **29/09/2025**. Khi chạy thực tế, nếu API trả lỗi `404` không tìm thấy model, bạn chỉ cần đổi `GEMINI_MODEL` trong file `.env` sang model Flash mới đang hoạt động (ví dụ `GEMINI_MODEL=gemini-flash-latest` hoặc `GEMINI_MODEL=gemini-3.8-flash`) mà **không cần sửa code**.
+> **Lưu ý quan trọng về model Gemini (cập nhật 11/2026):**
+> Yêu cầu ban đầu của dự án là `gemini-1.5-flash`, nhưng Google đã chính thức ngừng hỗ trợ model này trên Gemini API từ ngày **29/09/2025** (gọi sẽ báo lỗi `404`). Ngoài ra, **đừng dùng alias `gemini-flash-latest`**: SDK `google-genai` v3.x mặc định gọi API `v1`, trong khi các alias `-latest` chỉ tồn tại trên `v1beta` nên cũng báo `404`.
+>
+> Hãy dùng tên model ổn định cụ thể: **`gemini-3.8-flash`** (khuyên dùng) hoặc **`gemini-3.5-flash-lite`** (dự phòng khi 3.8 báo `503` quá tải trên gói miễn phí). Sau khi đổi `GEMINI_MODEL` trong `.env`, nhớ **khởi động lại server**.
 
 ### 4. Khởi chạy Backend FastAPI
 

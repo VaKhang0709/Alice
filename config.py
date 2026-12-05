@@ -14,11 +14,15 @@ load_dotenv()
 # ==============================================================================
 GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "").strip()
 
-# Model mặc định theo yêu cầu: gemini-1.5-flash.
-# LƯU Ý: Google đã ngừng cung cấp gemini-1.5-flash trên Gemini API từ 29/09/2025.
-# Bạn có thể đổi nhanh qua biến môi trường GEMINI_MODEL trong file .env (không cần sửa code),
-# ví dụ: GEMINI_MODEL=gemini-flash-latest hoặc GEMINI_MODEL=gemini-3.8-flash.
-GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-1.5-flash").strip()
+# Model mặc định: gemini-3.8-flash (model Flash ổn định mới nhất, hỗ trợ Function Calling).
+# LƯU Ý QUAN TRỌNG:
+# - Yêu cầu ban đầu dùng gemini-1.5-flash, nhưng Google đã ngừng hỗ trợ model này từ 29/09/2025.
+# - KHÔNG dùng alias "gemini-flash-latest": SDK google-genai v3.x mặc định gọi API v1,
+#   trong khi các alias -latest chỉ tồn tại trên v1beta nên sẽ báo lỗi 404.
+# - Nếu gemini-3.8-flash báo 503 (quá tải trên gói miễn phí), hãy đổi sang gemini-3.5-flash-lite.
+# Có thể đổi nhanh qua biến môi trường GEMINI_MODEL trong file .env (không cần sửa code),
+# nhưng nhớ KHỞI ĐỘNG LẠI server sau khi sửa .env.
+GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 
 # ==============================================================================
 # 2. SYSTEM INSTRUCTION (ĐỊNH HÌNH TÍNH CÁCH & QUY TẮC AN TOÀN CHO BIBO)
