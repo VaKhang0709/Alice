@@ -48,7 +48,7 @@ def test_system_instruction_exact_match() -> None:
     assert "2-3 câu" in SYSTEM_INSTRUCTION
 
 
-def test_safety_settings_block_low_and_above() -> None:
+def test_safety_settings_block_medium_and_above() -> None:
     categories = {setting.category for setting in SAFETY_SETTINGS}
     assert categories == {
         types.HarmCategory.HARM_CATEGORY_HARASSMENT,
@@ -57,7 +57,7 @@ def test_safety_settings_block_low_and_above() -> None:
         types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
     }
     for setting in SAFETY_SETTINGS:
-        assert setting.threshold == types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE
+        assert setting.threshold == types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE
 
 
 # ==============================================================================
@@ -311,7 +311,7 @@ def test_chat_endpoint_with_real_afc_function_calling() -> None:
             assert sent_config.system_instruction == SYSTEM_INSTRUCTION
             assert len(sent_config.safety_settings) == 4
             assert all(
-                s.threshold == types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE
+                s.threshold == types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE
                 for s in sent_config.safety_settings
             )
 

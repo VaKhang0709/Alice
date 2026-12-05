@@ -44,30 +44,36 @@ SYSTEM_INSTRUCTION: str = (
 )
 
 # ==============================================================================
-# 3. SAFETY SETTINGS Ở MỨC CAO NHẤT (BLOCK_LOW_AND_ABOVE) ĐỂ BẢO VỆ TRẺ EM
+# 3. SAFETY SETTINGS MỨC CÂN BẰNG (BLOCK_MEDIUM_AND_ABOVE) ĐỂ BẢO VỆ TRẺ EM
 # ==============================================================================
-# Áp dụng ngưỡng chặn nghiêm ngặt nhất (BLOCK_LOW_AND_ABOVE) trên cả 4 danh mục
-# an toàn được Gemini Developer API hỗ trợ:
+# Áp dụng ngưỡng chặn BLOCK_MEDIUM_AND_ABOVE trên cả 4 danh mục an toàn được
+# Gemini Developer API hỗ trợ:
 # - HARASSMENT: quấy rối, bắt nạt, xúc phạm
 # - HATE_SPEECH: ngôn từ thù ghét, phân biệt đối xử
 # - SEXUALLY_EXPLICIT: nội dung tình dục, nội dung người lớn
 # - DANGEROUS_CONTENT: bạo lực, vũ khí, tự gây hại, hành vi nguy hiểm
+#
+# Tại sao không dùng BLOCK_LOW_AND_ABOVE (mức nghiêm nhất)?
+# Mức LOW quá nhạy, dễ CHẶN NHẦM các câu hỏi học tập vô hại của trẻ
+# (ví dụ: "5 x 4 + 12 bằng mấy?"). BLOCK_MEDIUM_AND_ABOVE là ngưỡng chuẩn:
+# vẫn chặn nội dung độc hại rõ ràng nhưng không làm phiền câu hỏi học tập.
+# (Bảo vệ nhiều lớp: safety settings + system_instruction + câu từ chối nhẹ nhàng.)
 SAFETY_SETTINGS: list[types.SafetySetting] = [
     types.SafetySetting(
         category=types.HarmCategory.HARM_CATEGORY_HARASSMENT,
-        threshold=types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
     ),
     types.SafetySetting(
         category=types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-        threshold=types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
     ),
     types.SafetySetting(
         category=types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-        threshold=types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
     ),
     types.SafetySetting(
         category=types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
-        threshold=types.HarmBlockThreshold.BLOCK_LOW_AND_ABOVE,
+        threshold=types.HarmBlockThreshold.BLOCK_MEDIUM_AND_ABOVE,
     ),
 ]
 

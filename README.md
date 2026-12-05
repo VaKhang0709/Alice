@@ -5,7 +5,7 @@ Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`googl
 ## Tính năng chính
 
 1. **Endpoint `POST /chat`**: Nhận văn bản tiếng Việt (kèm `session_id` tùy chọn để giữ ngữ cảnh hội thoại nhiều lượt) và trả về câu trả lời thân thiện từ Bibo.
-2. **Bảo vệ trẻ em tối đa (`BLOCK_LOW_AND_ABOVE`)**: Cấu hình `safety_settings` ở ngưỡng chặn cao nhất trên cả 4 danh mục an toàn (`HARASSMENT`, `HATE_SPEECH`, `SEXUALLY_EXPLICIT`, `DANGEROUS_CONTENT`), kèm phản hồi dự phòng nhẹ nhàng khi nội dung bị chặn.
+2. **Bảo vệ trẻ em nhiều lớp (`BLOCK_MEDIUM_AND_ABOVE`)**: Cấu hình `safety_settings` ở ngưỡng cân bằng trên cả 4 danh mục an toàn (`HARASSMENT`, `HATE_SPEECH`, `SEXUALLY_EXPLICIT`, `DANGEROUS_CONTENT`) — vẫn chặn nội dung độc hại nhưng không chặn nhầm câu hỏi học tập/toán học — kèm phản hồi dự phòng nhẹ nhàng khi nội dung bị chặn.
 3. **Tính cách giáo dục (`system_instruction`)**: Định hình trợ lý ảo **Bibo** trả lời ngắn gọn, dễ hiểu, vui vẻ, tuyệt đối tránh chủ đề người lớn, bạo lực, chính trị và khéo léo hướng bé sang học tập.
 4. **Function Calling (Tools) tự động** với 3 hàm:
    - `calculate_math`: Tính toán biểu thức toán học an toàn bằng cây cú pháp AST (không dùng `eval()`).

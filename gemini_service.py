@@ -2,7 +2,7 @@
 Lớp dịch vụ kết nối Google Gemini API cho trợ lý ảo Bibo.
 
 Đảm nhiệm:
-- Khởi tạo Google GenAI client với cấu hình an toàn trẻ em (BLOCK_LOW_AND_ABOVE),
+- Khởi tạo Google GenAI client với cấu hình an toàn trẻ em (BLOCK_MEDIUM_AND_ABOVE),
   system_instruction và 3 hàm Function Calling (Tools).
 - Quản lý phiên hội thoại nhiều lượt (session) có khóa đồng bộ hóa và giới hạn bộ nhớ.
 - Phát hiện nội dung bị bộ lọc an toàn của Gemini chặn để trả về câu từ chối nhẹ nhàng.

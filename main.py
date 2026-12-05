@@ -3,7 +3,7 @@
 
 Tính năng chính:
 - Endpoint POST /chat nhận văn bản tiếng Việt và trả lời ngắn gọn, vui vẻ, giáo dục.
-- Bộ lọc an toàn trẻ em mức cao nhất (BLOCK_LOW_AND_ABOVE) từ Google Gemini API.
+- Bộ lọc an toàn trẻ em mức cao nhất (BLOCK_MEDIUM_AND_ABOVE) từ Google Gemini API.
 - Tích hợp Function Calling (Tools): tính toán toán học, xem giờ hiện tại,
   và tra cứu Wikipedia tiếng Việt.
 """
@@ -58,7 +58,7 @@ app = FastAPI(
     title="Bibo - Trợ lý ảo AI tiếng Việt cho trẻ em (6-10 tuổi)",
     description=(
         "Backend FastAPI tích hợp Google Gemini API với bộ lọc an toàn "
-        "BLOCK_LOW_AND_ABOVE và Function Calling (toán học, thời gian, Wikipedia tiếng Việt)."
+        "BLOCK_MEDIUM_AND_ABOVE và Function Calling (toán học, thời gian, Wikipedia tiếng Việt)."
     ),
     version="1.0.0",
     lifespan=lifespan,
