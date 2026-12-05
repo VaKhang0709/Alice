@@ -6,6 +6,8 @@
  * - onReplayAudio: hàm phát lại giọng nói của Bibo cho tin nhắn này
  */
 
+import { renderMessageText } from "../utils/formatMessage";
+
 // Biểu tượng dễ thương cho từng công cụ Bibo đã dùng để trả lời
 const TOOL_BADGES = {
   calculate_math: { icon: "🧮", label: "Bibo vừa tính toán" },
