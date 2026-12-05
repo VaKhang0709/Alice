@@ -1,8 +1,11 @@
+import { RefreshCw, Send } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chatWithBibo, resetSession } from "./api";
+import Avatar3D from "./components/Avatar3D";
 import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
+import { playVoice, stopVoice } from "./utils/audioAnalyzer";
 import { playBlip, playPop } from "./utils/sound";
 
 // API nhận diện giọng nói của trình duyệt (Chrome/Edge hỗ trợ tốt nhất)
@@ -31,9 +34,9 @@ export default function App() {
   const [sessionId, setSessionId] = useState(
     () => localStorage.getItem("bibo_session_id") || createSessionId(),
   );
+  const [isSpeaking, setIsSpeaking] = useState(false); // Bibo đang đọc câu trả lời
 
   const recognitionRef = useRef(null); // Giữ đối tượng SpeechRecognition
-  const audioRef = useRef(null); // Giữ audio đang phát để dừng khi cần
   const chatEndRef = useRef(null); // Neo cuộn xuống cuối khung chat
 
   const speechSupported = Boolean(SpeechRecognition);
@@ -52,21 +55,19 @@ export default function App() {
   useEffect(() => {
     return () => {
       recognitionRef.current?.abort();
-      audioRef.current?.pause();
+      stopVoice();
     };
   }, []);
 
-  // ------------------------- PHÁT GIỌNG NÓI BIBO -------------------------
-  const playAudio = useCallback((dataUrl) => {
-    try {
-      audioRef.current?.pause(); // Dừng câu trước nếu đang phát
-      const audio = new Audio(dataUrl);
-      audioRef.current = audio;
-      // Autoplay có thể bị trình duyệt chặn — khi đó bé bấm nút "Nghe lại" trên bong bóng
-      audio.play().catch(() => {});
-    } catch {
-      /* Bỏ qua lỗi phát âm thanh để không ảnh hưởng trải nghiệm chat */
-    }
+  // ------------------------- PHÁT GIỌNG NÓI BIBO (KÈM LIP-SYNC) -------------------------
+  // Audio chạy qua AnalyserNode của audioAnalyzer để nhân vật 3D nhép miệng theo tiếng nói
+  const playVoiceReply = useCallback((dataUrl) => {
+    const audio = playVoice(dataUrl);
+    if (!audio) return;
+    setIsSpeaking(true);
+    const handleDone = () => setIsSpeaking(false);
+    audio.onended = handleDone;
+    audio.onerror = handleDone;
   }, []);
 
   // ------------------------- GỬI TIN NHẮN LÊN BACKEND -------------------------
@@ -107,10 +108,10 @@ export default function App() {
           },
         ]);
 
-        // Tự động phát giọng nói của Bibo ngay khi nhận được
+        // Tự động phát giọng nói của Bibo ngay khi nhận được (avatar nhép miệng theo)
         playPop(); // "ting" báo Bibo vừa trả lời xong
         if (data.audio_base64) {
-          playAudio(data.audio_base64);
+          playVoiceReply(data.audio_base64);
         }
       } catch (error) {
         setMessages((prev) => [
@@ -126,7 +127,7 @@ export default function App() {
         setStatus("idle");
       }
     },
-    [playAudio, sessionId, status],
+    [playVoiceReply, sessionId, status],
   );
 
   // ------------------------- NHẬN DIỆN GIỌNG NÓI (STT) -------------------------
@@ -141,6 +142,10 @@ export default function App() {
     }
 
     if (!speechSupported) return;
+
+    // Bắt đầu nghe -> dừng giọng Bibo đang phát để lắng nghe bé
+    stopVoice();
+    setIsSpeaking(false);
 
     const recognition = new SpeechRecognition();
     recognition.lang = "vi-VN"; // Nhận diện tiếng Việt
@@ -184,7 +189,8 @@ export default function App() {
   // ------------------------- CUỘC TRÒ CHUYỆN MỚI -------------------------
   const handleNewChat = useCallback(async () => {
     recognitionRef.current?.abort();
-    audioRef.current?.pause();
+    stopVoice();
+    setIsSpeaking(false);
     setStatus("idle");
     try {
       await resetSession(sessionId); // Xóa ngữ cảnh trên Backend
@@ -196,6 +202,9 @@ export default function App() {
   }, [sessionId]);
 
   // ------------------------- GIAO DIỆN -------------------------
+  // Trạng thái cho nhân vật 3D: đang nói (lip-sync) ưu tiên cao nhất
+  const avatarStatus = isSpeaking ? "speaking" : status;
+
   return (
     <div className="flex min-h-screen flex-col bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
       {/* Thanh tiêu đề rực rỡ */}
@@ -220,23 +229,33 @@ export default function App() {
           <button
             type="button"
             onClick={handleNewChat}
-            className="cursor-pointer rounded-full bg-white/90 px-4 py-2 text-sm font-bold text-orange-500 shadow-md transition-all hover:scale-105 hover:bg-white active:scale-95 sm:text-base"
+            className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/90 px-4 py-2 text-sm font-bold text-orange-500 shadow-md transition-all hover:scale-105 hover:bg-white active:scale-95 sm:text-base"
             aria-label="Bắt đầu cuộc trò chuyện mới"
           >
-            ✨ Chơi lại từ đầu
+            <RefreshCw size={18} strokeWidth={2.5} aria-hidden="true" /> Chơi lại từ đầu
           </button>
         </div>
       </header>
 
-      {/* Khung hội thoại */}
-      <main className="chat-scroll mx-auto flex w-full max-w-3xl flex-1 flex-col gap-4 overflow-y-auto px-4 py-6">
-        {messages.map((message) => (
-          <ChatBubble
-            key={message.id}
-            message={message}
-            onReplayAudio={playAudio}
-          />
-        ))}
+      {/* Khu vực chính: nhân vật 3D ở trên + khung chat bên dưới */}
+      <main className="mx-auto flex w-full max-w-3xl min-h-0 flex-1 flex-col px-4">
+        {/* Sân khấu 3D của Bibo — lip-sync theo giọng nói, biểu cảm theo trạng thái */}
+        <section
+          className="mt-4 h-52 shrink-0 overflow-hidden rounded-3xl border-4 border-amber-200 bg-gradient-to-b from-sky-100 via-white to-amber-50 shadow-lg sm:h-64"
+          aria-label="Nhân vật Bibo"
+        >
+          <Avatar3D status={avatarStatus} />
+        </section>
+
+        {/* Khung hội thoại */}
+        <div className="chat-scroll mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-6 pr-1">
+          {messages.map((message) => (
+            <ChatBubble
+              key={message.id}
+              message={message}
+              onReplayAudio={playVoiceReply}
+            />
+          ))}
 
         {/* Bong bóng chờ khi Bibo đang suy nghĩ */}
         {status === "thinking" && (
@@ -261,6 +280,7 @@ export default function App() {
           </div>
         )}
         <div ref={chatEndRef} />
+        </div>
       </main>
 
       {/* Bảng điều khiển dưới cùng: micro + trạng thái + ô gõ chữ */}
@@ -294,10 +314,10 @@ export default function App() {
             <button
               type="submit"
               disabled={!inputText.trim() || status === "thinking"}
-              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-2xl text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-5"
+              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-5"
               aria-label="Gửi câu hỏi"
             >
-              <span aria-hidden="true">🚀</span>
+              <Send size={22} strokeWidth={2.5} aria-hidden="true" />
               <span className="ml-1.5 hidden font-bold sm:inline">Gửi</span>
             </button>
           </form>

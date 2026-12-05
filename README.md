@@ -13,6 +13,7 @@ Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`googl
    - `search_vietnamese_wikipedia`: Tra cứu và tóm tắt kiến thức từ Wikipedia tiếng Việt (`vi.wikipedia.org`).
 5. **Giọng nói Text-to-Speech (`edge-tts`)**: Câu trả lời của Bibo được chuyển thành giọng nữ tiếng Việt `vi-VN-HoaiMyNeural` (MP3) và trả về dạng Base64 Data URL trong trường `audio_base64` — Frontend phát trực tiếp bằng HTML5 Audio, không cần lưu file trên server.
 6. **Giao diện Web cho bé (`frontend/`)**: React + Vite + Tailwind CSS với micro nhận diện giọng nói tiếng Việt (STT), hiệu ứng sóng âm khi lắng nghe, tự động phát giọng Bibo và bong bóng chat vui nhộn.
+7. **Nhân vật gà con Bibo 3D (`three` + `@react-three/fiber`)**: Bibo hiện diện giữa màn hình với **lip-sync thời gian thực** — mỏ nhép theo biên độ giọng nói (Web Audio `AnalyserNode`), chớp mắt ngẫu nhiên, lơ lửng khi rảnh, nghiêng người khi lắng nghe, đảo mắt khi suy nghĩ. OrbitControls được khóa góc quay an toàn cho bé.
 
 ## Cấu trúc thư mục
 
@@ -37,7 +38,8 @@ Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`googl
         ├── App.jsx      # Component chính: quản lý chat, STT, phát audio
         ├── api.js       # Gọi API Backend /chat
         ├── index.css    # Tailwind v4 + hiệu ứng tùy chỉnh (sóng âm, bong bóng...)
-        └── components/  # MicButton, ChatBubble, StatusIndicator
+        ├── components/  # Avatar3D (nhân vật 3D lip-sync), MicButton, ChatBubble, StatusIndicator
+        └── utils/       # audioAnalyzer (phát + phân tích âm thanh), sound (hiệu ứng bíp), formatMessage
 ```
 
 ## Hướng dẫn cài đặt & chạy

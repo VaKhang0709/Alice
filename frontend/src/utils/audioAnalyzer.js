@@ -1,0 +1,111 @@
+/**
+ * audioAnalyzer.js - Bộ phát giọng nói Bibo + phân tích biên độ âm thanh thời gian thực.
+ *
+ * Luồng âm thanh:  HTMLAudioElement (từ audio_base64)
+ *                  -> MediaElementAudioSourceNode
+ *                  -> AnalyserNode (đo biên độ để lip-sync)
+ *                  -> Loa (destination)
+ *
+ * Avatar3D gọi getMouthLevel() mỗi khung hình (requestAnimationFrame qua useFrame)
+ * để biết Bibo đang "nói to" cỡ nào và nhép miệng tương ứng.
+ */
+
+let audioContext = null;   // AudioContext dùng chung cho cả app (cả sound.js)
+let analyser = null;       // Bộ phân tích âm thanh
+let timeDomainData = null; // Mảng đệm dữ liệu dạng sóng
+let currentAudio = null;   // Thẻ <audio> đang phát
+let smoothedLevel = 0;     // Biên độ đã làm mượt (chống giật)
+
+/** Lấy (hoặc tạo) AudioContext dùng chung; tự resume nếu trình duyệt đang khóa autoplay. */
+export function getSharedAudioContext() {
+  if (!audioContext) {
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextClass) return null;
+    audioContext = new AudioContextClass();
+  }
+  if (audioContext.state === "suspended") {
+    audioContext.resume();
+  }
+  return audioContext;
+}
+
+/** Tạo AnalyserNode (chỉ 1 lần) và nối sẵn ra loa. */
+function ensureAnalyser() {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return null;
+  if (!analyser) {
+    analyser = ctx.createAnalyser();
+    analyser.fftSize = 128; // Đủ mịn để bắt nhịp nói, nhẹ CPU
+    analyser.smoothingTimeConstant = 0.55;
+    analyser.connect(ctx.destination);
+    timeDomainData = new Uint8Array(analyser.fftSize);
+  }
+  return analyser;
+}
+
+/** Dừng giọng nói đang phát (nếu có) và reset mức miệng về 0. */
+export function stopVoice() {
+  if (currentAudio) {
+    currentAudio.pause();
+    currentAudio = null;
+  }
+  smoothedLevel = 0;
+}
+
+/**
+ * Phát giọng Bibo từ chuỗi Base64 Data URL, đồng thời nối qua AnalyserNode
+ * để phục vụ lip-sync. Trả về thẻ audio để App gắn sự kiện onended.
+ * @param {string} dataUrl - "data:audio/mp3;base64,..."
+ * @returns {HTMLAudioElement}
+ */
+export function playVoice(dataUrl) {
+  const ctx = getSharedAudioContext();
+  const analyserNode = ensureAnalyser();
+  stopVoice();
+
+  const audio = new Audio(dataUrl);
+  currentAudio = audio;
+
+  if (ctx && analyserNode) {
+    try {
+      // Data URL là same-origin nên an toàn tuyệt đối với Web Audio (không lỗi CORS)
+      const source = ctx.createMediaElementSource(audio);
+      source.connect(analyserNode);
+    } catch {
+      /* Nếu không nối được thì vẫn phát âm thanh bình thường, chỉ thiếu lip-sync */
+    }
+  }
+
+  audio.play().catch(() => {});
+  return audio;
+}
+
+/**
+ * Đọc mức "mở miệng" hiện tại (0.0 -> 1.0) từ biên độ âm thanh đang phát.
+ * Dùng RMS (Root Mean Square) trên tín hiệu dạng sóng + làm mượt attack/release
+ * để miệng mở nhanh theo tiếng nói nhưng khép lại mềm mại, tự nhiên.
+ */
+export function getMouthLevel() {
+  // Không có audio đang phát -> miệng khép dần về 0
+  if (!analyser || !timeDomainData || !currentAudio || currentAudio.paused) {
+    smoothedLevel *= 0.7;
+    return smoothedLevel < 0.02 ? 0 : smoothedLevel;
+  }
+
+  analyser.getByteTimeDomainData(timeDomainData);
+
+  // Tính RMS: trung bình bình phương biên độ quanh mức giữa (128)
+  let sumSquares = 0;
+  for (let i = 0; i < timeDomainData.length; i += 1) {
+    const centered = (timeDomainData[i] - 128) / 128;
+    sumSquares += centered * centered;
+  }
+  const rms = Math.sqrt(sumSquares / timeDomainData.length);
+
+  // Khuếch đại vừa đủ để miệng mở rõ ràng khi Bibo nói
+  const rawLevel = Math.min(1, rms * 3.2);
+
+  // Attack nhanh (mở ngay khi có tiếng), release mềm (khép từ từ)
+  smoothedLevel = Math.max(rawLevel, smoothedLevel * 0.65);
+  return smoothedLevel;
+}

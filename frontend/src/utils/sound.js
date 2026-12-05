@@ -3,22 +3,10 @@
  *
  * Không cần file âm thanh nào — "bíp" được tổng hợp trực tiếp bằng oscillator,
  * nên phát ngay lập tức (0ms tải) để bé biết hệ thống đã nhận lệnh.
+ * Dùng chung AudioContext với audioAnalyzer.js để tiết kiệm tài nguyên.
  */
 
-let audioContext = null;
-
-/** Lấy (hoặc tạo) AudioContext dùng chung; tự resume nếu trình duyệt đang tạm khóa. */
-function getAudioContext() {
-  if (!audioContext) {
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    if (!AudioContextClass) return null;
-    audioContext = new AudioContextClass();
-  }
-  if (audioContext.state === "suspended") {
-    audioContext.resume();
-  }
-  return audioContext;
-}
+import { getSharedAudioContext } from "./audioAnalyzer";
 
 /**
  * Phát một nốt nhạc hình sin ngắn, êm tai.
@@ -28,7 +16,7 @@ function getAudioContext() {
  */
 function playTone(frequency, duration, delay = 0) {
   try {
-    const ctx = getAudioContext();
+    const ctx = getSharedAudioContext();
     if (!ctx) return;
 
     const startAt = ctx.currentTime + delay;

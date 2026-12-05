@@ -6,6 +6,7 @@
  * - onReplayAudio: hàm phát lại giọng nói của Bibo cho tin nhắn này
  */
 
+import { Volume2 } from "lucide-react";
 import { renderMessageText } from "../utils/formatMessage";
 
 // Biểu tượng dễ thương cho từng công cụ Bibo đã dùng để trả lời
@@ -73,7 +74,7 @@ export default function ChatBubble({ message, onReplayAudio }) {
               className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-sky-100 px-3 py-1 text-sm font-bold text-sky-700 transition-colors hover:bg-sky-200 active:scale-95"
               aria-label="Nghe lại giọng Bibo"
             >
-              🔊 Nghe lại
+              <Volume2 size={16} strokeWidth={2.5} aria-hidden="true" /> Nghe lại
             </button>
           )}
         </div>

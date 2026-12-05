@@ -1,3 +1,5 @@
+import { Mic } from "lucide-react";
+
 /**
  * MicButton - Nút micro to tròn, rực rỡ cho bé bấm để nói chuyện với Bibo.
  *
@@ -37,7 +39,7 @@ export default function MicButton({ isListening, disabled, onClick }) {
           ))}
         </span>
       ) : (
-        <span aria-hidden="true">🎤</span>
+        <Mic size={38} strokeWidth={2.4} aria-hidden="true" />
       )}
     </button>
   );
