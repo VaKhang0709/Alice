@@ -5,7 +5,7 @@ import Avatar3D from "./components/Avatar3D";
 import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
-import { playVoice, stopVoice } from "./utils/audioAnalyzer";
+import { playVoice, speakBrowserVoice, stopVoice } from "./utils/audioAnalyzer";
 import { playBlip, playPop } from "./utils/sound";
 
 // API nhận diện giọng nói của trình duyệt (Chrome/Edge hỗ trợ tốt nhất)
@@ -70,6 +70,17 @@ export default function App() {
     audio.onerror = handleDone;
   }, []);
 
+  // CỨU CÁNH: khi Backend không trả audio (edge-tts timeout), đọc bằng giọng
+  // trình duyệt (Web Speech API) — Bibo luôn phát ra tiếng nói, không bao giờ câm
+  const speakFallbackReply = useCallback((text) => {
+    const utterance = speakBrowserVoice(text);
+    if (!utterance) return;
+    setIsSpeaking(true);
+    const handleDone = () => setIsSpeaking(false);
+    utterance.onend = handleDone;
+    utterance.onerror = handleDone;
+  }, []);
+
   // ------------------------- GỬI TIN NHẮN LÊN BACKEND -------------------------
   const sendMessage = useCallback(
     async (rawText) => {
@@ -111,7 +122,9 @@ export default function App() {
         // Tự động phát giọng nói của Bibo ngay khi nhận được (avatar nhép miệng theo)
         playPop(); // "ting" báo Bibo vừa trả lời xong
         if (data.audio_base64) {
-          playVoiceReply(data.audio_base64);
+          playVoiceReply(data.audio_base64); // Giọng edge-tts thật (có lip-sync chính xác)
+        } else {
+          speakFallbackReply(data.reply); // Dự phòng: giọng trình duyệt vi-VN
         }
       } catch (error) {
         setMessages((prev) => [

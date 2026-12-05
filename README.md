@@ -82,7 +82,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 >
 > Hãy dùng tên model ổn định cụ thể: **`gemini-3.5-flash-lite`** (mặc định — nhanh nhất, Google khuyến nghị cho project mới) hoặc **`gemini-3.8-flash`** (trình bày đẹp hơn nhưng chậm hơn). Sau khi đổi `GEMINI_MODEL` trong `.env`, nhớ **khởi động lại server**.
 >
-> **Về tốc độ phản hồi (tối ưu cho trẻ em):** project đã tối ưu sẵn gồm `GEMINI_THINKING_LEVEL=low` (giảm thời gian "suy nghĩ" của model), system instruction giới hạn trả lời **tối đa 2-3 câu**, và `TTS_TIMEOUT_SECONDS=4` (quá 4 giây chưa có giọng nói thì trả về chữ ngay, không bắt bé chờ). Xem log `⏱️ /chat | Gemini... | TTS... | Tổng...` trong terminal Backend để biết chính xác thời gian từng bước.
+> **Về tốc độ phản hồi (tối ưu cho trẻ em):** project đã tối ưu sẵn gồm `GEMINI_THINKING_LEVEL=low` (giảm thời gian "suy nghĩ" của model), system instruction giới hạn trả lời **tối đa 2-3 câu**, và `TTS_TIMEOUT_SECONDS=2` (chỉ thử 1 giọng TTS, quá 2 giây thì trả về chữ ngay — Frontend sẽ tự dùng Web Speech API của trình duyệt đọc thay, Bibo không bao giờ bị "câm"). Xem log `⏱️ /chat | Gemini... | TTS... | Tổng...` trong terminal Backend để biết chính xác thời gian từng bước.
 
 ### 4. Khởi chạy Backend FastAPI
 

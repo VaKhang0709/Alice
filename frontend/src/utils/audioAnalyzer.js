@@ -43,13 +43,38 @@ function ensureAnalyser() {
   return analyser;
 }
 
-/** Dừng giọng nói đang phát (nếu có) và reset mức miệng về 0. */
+/** Dừng giọng nói đang phát (cả audio edge-tts lẫn giọng trình duyệt) và reset mức miệng. */
 export function stopVoice() {
   if (currentAudio) {
     currentAudio.pause();
     currentAudio = null;
   }
+  // Hủy cả giọng đọc dự phòng của trình duyệt nếu đang nói
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
   smoothedLevel = 0;
+}
+
+/**
+ * CỨU CÁNH KHI edge-tts THẤT BẠI: đọc câu trả lời bằng Web Speech API của
+ * chính trình duyệt (không cần mạng tới Microsoft), đảm bảo Bibo luôn "có tiếng".
+ *
+ * Lưu ý: giọng này KHÔNG đi qua AnalyserNode nên getMouthLevel() không đo được
+ * biên độ thật — Avatar3D sẽ tự GIẢ LẬP nhịp ríu rít khi đang speaking.
+ *
+ * @param {string} text - Câu trả lời cần đọc
+ * @returns {SpeechSynthesisUtterance|null} utterance để App gắn onend/onerror
+ */
+export function speakBrowserVoice(text) {
+  if (!("speechSynthesis" in window) || !text) return null;
+  window.speechSynthesis.cancel(); // Dừng mọi câu đang đọc dở
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "vi-VN"; // Giọng tiếng Việt của trình duyệt
+  utterance.rate = 1.0;
+  utterance.pitch = 1.15; // Hơi cao một chút cho giọng trẻ trung, dễ thương
+  window.speechSynthesis.speak(utterance);
+  return utterance;
 }
 
 /**

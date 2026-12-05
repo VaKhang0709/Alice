@@ -26,7 +26,6 @@ from typing import Optional
 import edge_tts
 
 from config import (
-    TTS_FALLBACK_VOICE,
     TTS_PITCH,
     TTS_RATE,
     TTS_TIMEOUT_SECONDS,
@@ -94,10 +93,10 @@ async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]
         voice,
         rate=TTS_RATE,
         pitch=TTS_PITCH,
-        # Giảm retry nội bộ của edge-tts để thất bại thật nhanh (fail-fast),
-        # nhường thời gian cho giọng dự phòng — trẻ em không nên chờ lâu
+        # Giảm retry nội bộ của edge-tts để thất bại thật nhanh (fail-fast)
+        # — trẻ em không nên chờ lâu, Frontend có Web Speech API đọc dự phòng
         max_retries=1,
-        retry_delay=0.5,
+        retry_delay=0.3,
     )
     audio_bytes = bytearray()
     async for chunk in communicate.stream():
@@ -127,21 +126,21 @@ async def text_to_speech_base64(text: str) -> Optional[str]:
     if not speech_text:
         return None
 
-    # Thử lần lượt giọng chính rồi giọng dự phòng. Dịch vụ Microsoft đôi khi quá tải
-    # hoặc từ chối theo từng giọng cụ thể — đổi giọng thường thành công ngay lập tức.
-    # (dict.fromkeys để loại trùng nếu người dùng đặt 2 giọng giống nhau, vẫn giữ thứ tự)
-    for voice in dict.fromkeys((TTS_VOICE, TTS_FALLBACK_VOICE)):
-        try:
-            return await asyncio.wait_for(
-                _synthesize_to_data_url(speech_text, voice),
-                timeout=TTS_TIMEOUT_SECONDS,
-            )
-        except asyncio.TimeoutError:
-            logger.warning(
-                "TTS giọng %s quá thời gian chờ (%.1fs).", voice, TTS_TIMEOUT_SECONDS
-            )
-        except Exception as exc:
-            logger.warning("TTS giọng %s thất bại: %s", voice, exc)
+    # CHỈ THỬ ĐÚNG 1 GIỌNG với timeout ngắn (mặc định 2s). Mạng Việt Nam hay làm
+    # edge-tts bị timeout nên không retry nhiều giọng (tốn 8s vô ích) — lỗi thì
+    # bỏ qua NGAY để trả text siêu tốc; Frontend sẽ dùng Web Speech API đọc thay.
+    try:
+        return await asyncio.wait_for(
+            _synthesize_to_data_url(speech_text, TTS_VOICE),
+            timeout=TTS_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "TTS giọng %s quá thời gian chờ (%.1fs) — bỏ qua audio, trả text ngay.",
+            TTS_VOICE,
+            TTS_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning("TTS giọng %s thất bại: %s — bỏ qua audio.", TTS_VOICE, exc)
 
-    logger.error("TTS thất bại với tất cả giọng khả dụng — trả về chỉ văn bản.")
     return None

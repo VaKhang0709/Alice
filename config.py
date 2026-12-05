@@ -97,12 +97,10 @@ DEFAULT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 # 5. CẤU HÌNH TEXT-TO-SPEECH (GIỌNG NÓI CHO BIBO QUA EDGE-TTS)
 # ==============================================================================
 # Giọng nữ tiếng Việt "vi-VN-HoaiMyNeural": ấm áp, phát âm rõ ràng, phù hợp trẻ em.
-# Một số giọng tiếng Việt khác có thể thử: vi-VN-NamMinhNeural (nam).
 TTS_VOICE: str = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural").strip()
-# Giọng dự phòng tự động dùng khi giọng chính bị dịch vụ Microsoft từ chối/quá tải
-TTS_FALLBACK_VOICE: str = os.getenv("TTS_FALLBACK_VOICE", "vi-VN-NamMinhNeural").strip()
 TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
 TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
-# Tối đa 4 giây mỗi giọng: nếu Microsoft không phản hồi kịp thì bỏ qua audio,
-# trả về chữ ngay để bé không phải chờ (yêu cầu hiệu năng: phản hồi nhanh cho trẻ em)
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "4"))
+# CHỈ thử đúng 1 giọng, tối đa 2 giây: mạng Việt Nam hay làm edge-tts timeout,
+# nếu lỗi thì bỏ qua NGAY và trả text siêu tốc (Frontend sẽ dùng Web Speech API
+# đọc thay bằng giọng trình duyệt — Bibo không bao giờ bị "câm").
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "2"))

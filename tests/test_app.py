@@ -485,8 +485,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Yêu cầu hiệu năng: TTS không được chặn quá 4 giây để bé không phải chờ lâu."""
-    assert TTS_TIMEOUT_SECONDS <= 4.0
+    """Yêu cầu hiệu năng: TTS chỉ được thử 1 giọng, chặn tối đa 2 giây để trả text siêu tốc."""
+    assert TTS_TIMEOUT_SECONDS <= 2.0
 
 
 # ==============================================================================
@@ -615,21 +615,22 @@ def test_cors_allows_vite_and_cra_dev_servers() -> None:
             assert resp.headers["access-control-allow-origin"] == origin
 
 
-def test_text_to_speech_fallback_voice_when_primary_fails(
+def test_text_to_speech_single_voice_fail_fast(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Khi giọng chính (HoaiMy) bị dịch vụ từ chối, phải tự động đổi sang giọng dự phòng."""
+    """Chỉ thử đúng 1 giọng: lỗi -> trả None NGAY (không retry giọng khác tốn giây)."""
 
-    class _PrimaryFailsCommunicate:
+    attempts: list[str] = []
+
+    class _AlwaysFailCommunicate:
         def __init__(self, text: str, voice: str, **kwargs: Any) -> None:
-            self.voice = voice
+            attempts.append(voice)
 
         async def stream(self):
-            if self.voice == "vi-VN-HoaiMyNeural":
-                raise RuntimeError("giọng chính đang quá tải")
-            yield {"type": "audio", "data": b"fallback-audio"}
+            raise RuntimeError("mạng chập chờn")
+            yield  # đảm bảo đây là async generator
 
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _PrimaryFailsCommunicate)
-    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
-    expected = "data:audio/mp3;base64," + _base64.b64encode(b"fallback-audio").decode()
-    assert result == expected
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _AlwaysFailCommunicate)
+    assert asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé")) is None
+    # Chỉ đúng 1 lần thử với giọng chính — không có giọng dự phòng nữa
+    assert attempts == ["vi-VN-HoaiMyNeural"]

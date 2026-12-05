@@ -11,7 +11,7 @@
 
 import { Component, Suspense, useMemo, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { ContactShadows, OrbitControls, useGLTF } from "@react-three/drei";
+import { ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, MathUtils, Vector3 } from "three";
 import { getMouthLevel } from "../utils/audioAnalyzer";
 
@@ -32,18 +32,19 @@ function useProceduralMotion(bodyRef, status) {
     const body = bodyRef.current;
     if (!body) return;
 
-    // ---------- IDLE: lơ lửng hình sin + lắc lư nhẹ ----------
-    const floatY = Math.sin(t * 1.6) * 0.06;
+    // ---------- IDLE: bập bênh lơ lửng nhẹ nhàng + hơi nghiêng lắc lư ----------
+    const floatY = Math.sin(t * 2) * 0.05; // Lơ lửng theo nhịp sin
     let targetRotX = 0;
     let targetRotY = Math.sin(t * 0.7) * 0.07;
-    let targetRotZ = 0;
+    let targetRotZ = Math.sin(t * 1.5) * 0.03; // Nghiêng nhẹ qua lại cho sinh động
     let targetY = floatY;
 
-    // ---------- LISTENING: nghiêng người/đầu về phía trước, mắt hướng vào bé ----------
+    // ---------- LISTENING: nghiêng đầu về phía trước, nhìn thẳng vào camera ----------
     if (status === "listening") {
       targetRotX = 0.16;
-      targetRotY = Math.sin(t * 1.1) * 0.04;
-      targetY = floatY + 0.04;
+      targetRotY = Math.sin(t * 1.1) * 0.03;
+      targetRotZ = 0;
+      targetY = floatY + 0.04; // Rướn nhẹ lên như đang chăm chú nghe
     }
 
     // ---------- THINKING: nghiêng đầu sang một bên + xoay nhẹ đăm chiêu ----------
@@ -60,18 +61,24 @@ function useProceduralMotion(bodyRef, status) {
 
     // ---------- HIỆU ỨNG THỞ: Scale Y phồng nhẹ, X/Z thu nhẹ (nhịp chậm) ----------
     const breathe = Math.sin(t * 2.2);
-    let scaleY = 1 + breathe * 0.018;
-    let scaleXZ = 1 - breathe * 0.012;
+    let scaleY = 1 + breathe * 0.015;
+    let scaleXZ = 1 - breathe * 0.01;
 
     // ---------- SPEAKING: nhún nhảy + Squash & Stretch theo biên độ giọng nói ----------
     // (Lip-sync thay thế cho model không có rig: cả người nhép theo nhịp ríu rít)
-    const targetVoice = status === "speaking" ? getMouthLevel() : 0;
+    let targetVoice = status === "speaking" ? getMouthLevel() : 0;
+    if (status === "speaking" && targetVoice < 0.05) {
+      // Khi Bibo đọc bằng giọng trình duyệt (Web Speech API) thì AnalyserNode không
+      // đo được biên độ -> GIẢ LẬP nhịp nói để chú gà vẫn ríu rít nảy tưng bừng
+      targetVoice =
+        Math.abs(Math.sin(t * 11)) * (0.55 + 0.45 * Math.sin(t * 3.7)) * 0.85;
+    }
     voiceLevelRef.current = Math.max(targetVoice, voiceLevelRef.current * 0.72);
     const voice = voiceLevelRef.current;
     if (status === "speaking") {
       body.position.y += voice * 0.16; // Nảy lên theo tiếng nói
-      scaleY += voice * 0.12; // Duỗi dọc
-      scaleXZ -= voice * 0.07; // Co ngang -> cảm giác đàn hồi dễ thương
+      scaleY = 1 + voice * 0.15; // Duỗi dọc lên tới ~1.15
+      scaleXZ = 1 - voice * 0.1; // Co ngang xuống còn ~0.9 -> squash & stretch đàn hồi
     }
 
     body.scale.set(scaleXZ, scaleY, scaleXZ);
@@ -88,8 +95,22 @@ function GlbBibo({ status }) {
   const { scene } = useGLTF(MODEL_URL);
   const bodyRef = useRef();
 
-  // Đo bounding box 1 lần để chuẩn hóa kích thước & vị trí model
+  // Đo bounding box 1 lần để chuẩn hóa kích thước & vị trí model,
+  // đồng thời "đánh thức" material để texture hiển thị đúng màu (chống model bị xám)
   const normalization = useMemo(() => {
+    scene.traverse((object3d) => {
+      // Chỉ đụng vào mesh có material, và KHÔNG ghi đè màu/texture gốc của model
+      if (object3d.isMesh && object3d.material) {
+        const materials = Array.isArray(object3d.material)
+          ? object3d.material
+          : [object3d.material];
+        materials.forEach((material) => {
+          // Bắt three.js nạp lại shader với texture/màu gốc -> hết tình trạng xám xịt
+          material.needsUpdate = true;
+        });
+      }
+    });
+
     const box = new Box3().setFromObject(scene);
     const size = box.getSize(new Vector3());
     const center = box.getCenter(new Vector3());
@@ -325,6 +346,27 @@ class WebGLFallback extends Component {
   }
 }
 
+/** Environment tải HDR từ CDN — nếu mạng chậm/lỗi thì bỏ qua, ánh sáng tay vẫn đủ đẹp. */
+class EnvironmentFallback extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    console.info("Không tải được Environment preset, dùng ánh sáng tay thay thế:", error);
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
+
 /**
  * Khung Canvas 3D chính của Bibo.
  * Props: status = "idle" | "listening" | "thinking" | "speaking"
@@ -339,12 +381,19 @@ export default function Avatar3D({ status = "idle" }) {
         gl={{ antialias: true, alpha: true }}
         aria-label="Nhân vật Bibo 3D"
       >
-        {/* Soft Studio Lighting: ánh sáng đa hướng dịu mắt, tươi sáng cho trẻ em */}
-        <ambientLight intensity={0.7} />
-        <hemisphereLight args={["#bfe3ff", "#ffe8c9", 0.5]} />
-        <directionalLight position={[3, 5, 4]} intensity={1.1} />
-        <directionalLight position={[-3, 3, -3]} intensity={0.4} />
-        <directionalLight position={[0, 2, -4]} intensity={0.25} />
+        {/* Soft Studio Lighting: sáng đầy đủ để model glb không bị xám */}
+        <ambientLight intensity={1.5} />
+        <hemisphereLight args={["#bfe3ff", "#ffe8c9", 0.45]} />
+        <directionalLight position={[5, 5, 5]} intensity={1.2} />
+        <directionalLight position={[-3, 3, -3]} intensity={0.35} />
+
+        {/* Ánh sáng môi trường "sunset": tạo phản chiếu tự nhiên, đầy màu sắc
+            lên bề mặt model glb (chính là chìa khóa chữa lỗi model bị xám) */}
+        <EnvironmentFallback>
+          <Suspense fallback={null}>
+            <Environment preset="sunset" />
+          </Suspense>
+        </EnvironmentFallback>
 
         {/* Ưu tiên model .glb thật; thiếu file thì dùng gà con dựng bằng code */}
         <GlbErrorBoundary fallback={<BiboChick status={status} />}>

@@ -211,8 +211,8 @@ async def chat_with_bibo(
     gemini_seconds = time.perf_counter() - request_start
 
     # Tổng hợp giọng nói cho câu trả lời (edge-tts, giọng vi-VN-HoaiMyNeural).
-    # Nếu TTS gặp sự cố hoặc quá TTS_TIMEOUT_SECONDS (mặc định 4s), hàm trả về None
-    # và API vẫn trả kết quả ngay — bé không phải chờ lâu.
+    # Chỉ thử 1 giọng, tối đa TTS_TIMEOUT_SECONDS (mặc định 2s): lỗi thì trả về
+    # None ngay và API vẫn trả text siêu tốc — Frontend sẽ dùng Web Speech API đọc thay.
     tts_start = time.perf_counter()
     audio_base64 = await text_to_speech_base64(result.reply)
     tts_seconds = time.perf_counter() - tts_start

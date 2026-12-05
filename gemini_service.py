@@ -34,15 +34,10 @@ from tools import BIBO_TOOLS
 
 logger = logging.getLogger(__name__)
 
-# Các lý do kết thúc cho thấy nội dung đã bị chặn vì vi phạm an toàn
+# Cờ an toàn THẬT SỰ từ Gemini: chỉ khi finish_reason == SAFETY mới coi là bị chặn.
+# (Trước đây bắt cả nhiều lý do khác -> dễ gán nhầm câu trả lời tool thành "bị chặn".)
 _BLOCKED_FINISH_REASONS = {
     types.FinishReason.SAFETY,
-    types.FinishReason.BLOCKLIST,
-    types.FinishReason.PROHIBITED_CONTENT,
-    types.FinishReason.SPII,
-    types.FinishReason.MODEL_ARMOR,
-    types.FinishReason.IMAGE_SAFETY,
-    types.FinishReason.IMAGE_PROHIBITED_CONTENT,
 }
 
 
@@ -162,14 +157,15 @@ class BiboAssistantService:
 
     @staticmethod
     def _is_safety_blocked(response: types.GenerateContentResponse) -> bool:
-        """Kiểm tra câu hỏi đầu vào hoặc câu trả lời đầu ra có bị chặn an toàn không."""
+        """Chỉ trả True khi Gemini THỰC SỰ gắn cờ an toàn (SAFETY).
+
+        Tuyệt đối không "đoán" từ các lỗi khác — tránh gán nhầm kết quả của
+        Function Calling (toán / giờ / Wikipedia) thành câu từ chối an toàn.
+        """
         prompt_feedback = getattr(response, "prompt_feedback", None)
         if prompt_feedback is not None:
             block_reason = getattr(prompt_feedback, "block_reason", None)
-            if (
-                block_reason is not None
-                and block_reason != types.BlockedReason.BLOCKED_REASON_UNSPECIFIED
-            ):
+            if block_reason == types.BlockedReason.SAFETY:
                 return True
 
         candidates = getattr(response, "candidates", None) or []
@@ -179,6 +175,37 @@ class BiboAssistantService:
                 return True
 
         return False
+
+    @staticmethod
+    def _extract_reply_text(response: types.GenerateContentResponse) -> str:
+        """Trích xuất text câu trả lời cuối cùng sau khi Tool chạy xong.
+
+        Lưu ý: property `response.text` của SDK có thể NÉM LỖI (ValueError) khi
+        candidate chỉ chứa function_call parts hoặc không có candidate nào.
+        Phải bọc try/except và in DEBUG ERROR để lỗi thật không bị "nuốt".
+        """
+        try:
+            text = response.text
+            if text:
+                return text.strip()
+        except Exception as exc:  # noqa: BLE001 - in ra để debug, không nuốt lỗi
+            print(f"DEBUG ERROR: response.text thất bại: {exc!r}")
+            logger.warning("response.text thất bại: %r", exc)
+
+        # Fallback: tự gom các text part từ candidates (đề phòng SDK lỗi)
+        try:
+            texts: list[str] = []
+            for candidate in getattr(response, "candidates", None) or []:
+                content = getattr(candidate, "content", None)
+                for part in getattr(content, "parts", None) or []:
+                    part_text = getattr(part, "text", None)
+                    if part_text:
+                        texts.append(part_text)
+            return "".join(texts).strip()
+        except Exception as exc:  # noqa: BLE001
+            print(f"DEBUG ERROR: gom text parts thất bại: {exc!r}")
+            logger.warning("Gom text parts thất bại: %r", exc)
+            return ""
 
     @staticmethod
     def _extract_tools_used(
@@ -231,9 +258,12 @@ class BiboAssistantService:
                 # Google GenAI SDK sẽ tự động xử lý vòng lặp Function Calling (AFC):
                 # 1. Gửi câu hỏi lên Gemini cùng danh sách 3 hàm tools.
                 # 2. Nếu Gemini yêu cầu gọi hàm (toán / giờ / Wikipedia), SDK tự thực thi hàm.
-                # 3. Gửi kết quả hàm ngược lại cho Gemini để Bibo diễn giải dễ hiểu cho bé.
+                # 3. Gửi KẾT QUẢ HÀM ngược lại cho Gemini để Bibo diễn giải dễ hiểu cho bé.
+                #    (send_message trả về response CUỐI CÙNG sau khi vòng lặp tool kết thúc.)
                 response = await chat_session.send_message(message)
             except errors.APIError as exc:
+                # In lỗi thật ra terminal để debug — tuyệt đối không nuốt lỗi
+                print(f"DEBUG ERROR: Gemini APIError: {exc!r}")
                 logger.exception("Lỗi từ Google Gemini API: %s", exc)
                 status = getattr(exc, "code", None)
                 if status == 404:
@@ -261,9 +291,21 @@ class BiboAssistantService:
                     "Không thể kết nối tới Google Gemini API lúc này. Vui lòng thử lại sau.",
                     status_code=502,
                 ) from exc
+            except Exception as exc:
+                # Bắt mọi lỗi bất ngờ khác (lỗi parse, lỗi SDK...) và IN RA để debug,
+                # thay vì để exception trôi đi và bị tầng khác gán nhầm ý nghĩa.
+                print(f"DEBUG ERROR: {exc!r}")
+                logger.exception("Lỗi bất ngờ trong luồng chat: %r", exc)
+                raise BiboServiceError(
+                    "Bibo gặp chút trục trặc kỹ thuật rồi. Bé thử hỏi lại nhé!",
+                    status_code=502,
+                ) from exc
 
             tools_used = self._extract_tools_used(chat_session, prev_history_len, response)
 
+            # CHỈ trả câu từ chối khi Gemini THỰC SỰ gắn cờ SAFETY.
+            # (Kết quả của calculate_math / get_current_time / Wikipedia chạy thành công
+            #  sẽ KHÔNG BAO GIỜ rơi vào nhánh này nữa.)
             if self._is_safety_blocked(response):
                 return ChatResult(
                     reply=SAFE_BLOCK_REPLY,
@@ -272,13 +314,28 @@ class BiboAssistantService:
                     tools_used=tools_used,
                 )
 
-            reply_text = (getattr(response, "text", None) or "").strip()
+            reply_text = self._extract_reply_text(response)
             if not reply_text:
-                # Nếu mô hình không trả về text (ví dụ bị lọc âm thầm), trả lời dự phòng an toàn
+                # Text rỗng nhưng KHÔNG phải safety block (ví dụ: vượt max_output_tokens,
+                # model trả toàn function_call...). KHÔNG nhầm thành chặn an toàn —
+                # trả lời dự phòng thân thiện và báo blocked=False.
+                finish_reason = None
+                candidates = getattr(response, "candidates", None) or []
+                if candidates:
+                    finish_reason = getattr(candidates[0], "finish_reason", None)
+                print(f"DEBUG ERROR: Gemini trả về text rỗng (finish_reason={finish_reason})")
+                logger.warning(
+                    "Gemini trả về text rỗng (finish_reason=%s, tools_used=%s).",
+                    finish_reason,
+                    tools_used,
+                )
                 return ChatResult(
-                    reply=SAFE_BLOCK_REPLY,
+                    reply=(
+                        "Bibo chưa nghĩ ra câu trả lời hay cho câu này, "
+                        "bé hỏi lại giúp Bibo một lần nữa nhé! 🐥"
+                    ),
                     session_id=sid,
-                    blocked=True,
+                    blocked=False,
                     tools_used=tools_used,
                 )
 
