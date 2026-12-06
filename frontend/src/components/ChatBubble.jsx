@@ -7,6 +7,7 @@
  */
 
 import { Volume2 } from "lucide-react";
+import SongPlayerCard from "./SongPlayerCard";
 import { renderMessageText } from "../utils/formatMessage";
 
 // Biểu tượng dễ thương cho từng công cụ Bibo đã dùng để trả lời
@@ -48,6 +49,11 @@ export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
         >
           {/* Nội dung tin nhắn (giữ nguyên xuống dòng) */}
           <p className="whitespace-pre-wrap">{message.text}</p>
+
+          {/* Thẻ phát nhạc YouTube mini khi Bibo vừa hát/mở bài hát cho bé */}
+          {!isUser && message.songQuery && (
+            <SongPlayerCard songQuery={message.songQuery} />
+          )}
 
           {/* Huy hiệu nhỏ cho biết Bibo đã dùng công cụ nào */}
           {!isUser && message.toolsUsed?.length > 0 && (

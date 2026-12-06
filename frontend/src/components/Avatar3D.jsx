@@ -20,6 +20,16 @@ import { getMouthLevel } from "../utils/audioAnalyzer";
 
 const MODEL_URL = "/models/bibo.glb";
 
+// Biên độ nảy TỐI ĐA theo trục Y (tính từ vị trí gốc): Bibo là gà con nhỏ xíu,
+// nhảy cute thôi — TUYỆT ĐỐI không vọt khỏi khung hình camera face-to-face.
+const Y_OFFSET_MIN = -0.05;
+const Y_OFFSET_MAX = 0.2;
+const clampYOffset = (value) => Math.min(Y_OFFSET_MAX, Math.max(Y_OFFSET_MIN, value));
+
+// Biên độ vẫy cánh tối đa ~15-20 độ (0.26-0.35 rad): gà con vẫy nhẹ nhàng,
+// không vung tay múa may quá đà gây vỡ hình dạng SkinnedMesh.
+const WING_FLAP_MAX = 0.3;
+
 /**
  * Quét TỰ ĐỘNG cây xương (THREE.Bone) của model rigged để tìm:
  * đầu/cổ (head), cánh trái (wingL), cánh phải (wingR), đuôi (tail), thân (spine).
@@ -141,7 +151,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
       body.rotation.z = MathUtils.damp(body.rotation.z, 0, 8, delta);
       body.rotation.y = progress * Math.PI * 2; // quay đúng 1 vòng 360 độ
-      body.position.y = baseY + hop * 0.85; // nhảy vút lên cao
+      body.position.y = baseY + clampYOffset(hop * 0.18); // nhảy nhẹ, không vọt khung hình
 
       scaleY += hop * 0.06; // hơi duỗi dọc khi bật lên
       scaleXZ -= hop * 0.04;
@@ -161,7 +171,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
       body.rotation.z = Math.sin(t * 4.2) * 0.08; // lắc người theo nhịp
       body.rotation.y = Math.sin(t * 2.1) * 0.45; // xoay nhẹ thân mình qua lại
-      body.position.y = baseY + beat * 0.4; // nhún chân nhảy lên cao liên tục
+      body.position.y = baseY + clampYOffset(beat * 0.16); // nhún nhảy nhịp nhàng, khiêm tốn
 
       scaleY = 1 + beat * 0.08;
       scaleXZ = 1 - beat * 0.05;
@@ -170,7 +180,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       // Khung xương: vỗ 2 cánh liên tục rất vui mắt + đầu nhún theo nhịp
       const rest = restPoseRef.current;
       if (bones && rest) {
-        const wingFlap = Math.sin(t * 12) * 0.6;
+        const wingFlap = Math.sin(t * 12) * WING_FLAP_MAX * 0.85; // vẫy nhanh nhưng biên độ nhỏ
         if (bones.wingL && rest.wingL) bones.wingL.rotation.z = rest.wingL.z + wingFlap;
         if (bones.wingR && rest.wingR) bones.wingR.rotation.z = rest.wingR.z - wingFlap;
         if (bones.head && rest.head) {
@@ -216,7 +226,12 @@ function useProceduralMotion(bodyRef, status, options = {}) {
     body.rotation.x = MathUtils.damp(body.rotation.x, targetRotX, 4, delta);
     body.rotation.y = MathUtils.damp(body.rotation.y, targetRotY, 4, delta);
     body.rotation.z = MathUtils.damp(body.rotation.z, targetRotZ, 4, delta);
-    body.position.y = MathUtils.damp(body.position.y, targetY, 5, delta);
+    body.position.y = MathUtils.damp(
+      body.position.y,
+      baseY + clampYOffset(targetY - baseY), // kẹp độ cao: không bao giờ lọt khỏi khung
+      5,
+      delta,
+    );
 
     // ---------- SPEAKING: nhún nhảy + Squash & Stretch theo biên độ giọng nói ----------
     let targetVoice = status === "speaking" ? getMouthLevel() : 0;
@@ -228,7 +243,8 @@ function useProceduralMotion(bodyRef, status, options = {}) {
     voiceLevelRef.current = Math.max(targetVoice, voiceLevelRef.current * 0.72);
     const voice = voiceLevelRef.current;
     if (status === "speaking") {
-      body.position.y += voice * 0.16; // Nảy lên theo tiếng nói
+      // Nảy lên theo tiếng nói nhưng luôn kẹp trong biên độ an toàn
+      body.position.y = baseY + clampYOffset(body.position.y - baseY + voice * 0.14);
       scaleY = 1 + voice * 0.15; // Duỗi dọc lên tới ~1.15
       scaleXZ = 1 - voice * 0.1; // Co ngang xuống còn ~0.9 -> squash & stretch đàn hồi
     }
@@ -258,7 +274,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       // CÁNH: idle lắc lư nhẹ; speaking vẫy nhịp nhàng theo nhịp âm thanh (sin(t*12))
       const wingFlap =
         status === "speaking"
-          ? Math.sin(t * 12) * (0.22 + voice * 0.55)
+          ? Math.sin(t * 12) * Math.min(WING_FLAP_MAX, 0.07 + voice * 0.2)
           : status === "storytelling"
             ? Math.sin(t * 1.8) * 0.07
             : Math.sin(t * 2.2) * 0.08;

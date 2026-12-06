@@ -87,8 +87,11 @@ export function normalizeForSpeech(text) {
 
 // Thông số giọng trình duyệt tương ứng với 2 nhân cách giọng của Bibo
 const BROWSER_VOICE_PROFILES = {
-  "vi-VN-HoaiMyNeural": { pitch: 1.15, rate: 1.05 }, // Chị Bibo: giọng trong trẻo, vui vẻ
-  "vi-VN-NamMinhNeural": { pitch: 0.55, rate: 0.88 }, // Anh Bibo: hạ trầm rõ rệt thành giọng nam
+  // Hồ sơ giọng đọc dự phòng bằng trình duyệt: giữ TỰ NHIÊN, KHÔNG hạ pitch giả giọng nam
+  // (giọng nam thật do Backend edge-tts vi-VN-NamMinhNeural đảm nhiệm; trình duyệt chỉ
+  // đọc thay khi cả edge-tts lẫn gTTS đều lỗi mạng).
+  "vi-VN-HoaiMyNeural": { pitch: 1.05, rate: 1.0 }, // Chị Bibo: giọng trong trẻo, vui vẻ
+  "vi-VN-NamMinhNeural": { pitch: 1.0, rate: 0.95 }, // Anh Bibo: tự nhiên, không pitch-shift
 };
 
 /** Tìm voice tiếng Việt của trình duyệt khớp giới tính giọng đã chọn (nếu có). */

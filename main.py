@@ -11,6 +11,7 @@ Tính năng chính:
 from __future__ import annotations
 
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
@@ -133,6 +134,57 @@ class ChatRequest(BaseModel):
     }
 
 
+# ==============================================================================# 
+# 3.5. NHẬN DIỆN CHẾ ĐỘ NỘI DUNG (TRUYỆN / BÀI HÁT) ĐỂ FRONTEND PHÁT NHẠC PHÙ HỢP
+# ==============================================================================
+# Từ khóa kích hoạt chế độ KỂ CHUYỆN
+_STORY_KEYWORDS = ("kể chuyện", "truyện cổ tích", "truyện ngụ ngôn", "câu chuyện", "kể cho bé")
+# Từ khóa kích hoạt chế độ HÁT / PHÁT NHẠC
+_SONG_KEYWORDS = ("hát bài", "mở bài", "hát cho bé", "hát đi", "mở nhạc", "hát một bài")
+# Truyện êm dịu -> nhạc nền dịu (hộp âm nhạc); truyện phiêu lưu -> nhạc vui nhộn
+_GENTLE_STORY_HINTS = ("cổ tích", "ru", "êm", "ngủ", "tấm cám", "cây khế", "bạch tuyết", "quàng khăn đỏ")
+_PLAYFUL_HINTS = ("phiêu lưu", "vui nhộn", "thánh gióng", "alibaba", "thạch sanh", "rùa và thỏ")
+
+# Regex bóc tên bài hát sau các cụm "hát bài ...", "mở bài hát ...", "hát ..."
+# Các cụm không phải tên bài hát (bóc nhầm từ câu yêu cầu chung chung)
+_SONG_STOPWORDS = {"cho bé", "cho bé nghe", "cho em", "cho em nghe", "đi", "nhé", "nha"}
+
+_SONG_TITLE_RE = re.compile(
+    r"(?:mở\s+(?:bài\s+hát|bài|nhạc)|hát\s+(?:cho\s+bé\s+nghe\s+)?bài\s*(?:hát)?|hát)\s+(.+?)"
+    r"(?:\s+(?:cho\s+bé(?:\s+nghe)?|đi|nhé|nha|nghe|ạ))*[!?.,~]*\s*$",
+    re.IGNORECASE,
+)
+
+
+def detect_content_mode(message: str) -> dict:
+    """Phân tích tin nhắn của bé để gắn nhãn chế độ nội dung cho Frontend.
+
+    Returns dict gồm:
+        mode: "story" | "song" | None
+        song_query: tên bài hát (để Frontend nhúng thẻ YouTube mini) hoặc None
+        bgm_mood: "gentle" | "playful" | None — thể loại nhạc nền phù hợp
+    """
+    lowered = message.lower()
+
+    if any(keyword in lowered for keyword in _SONG_KEYWORDS):
+        title_match = _SONG_TITLE_RE.search(message)
+        song_query = title_match.group(1).strip(" !?.,~") if title_match else None
+        # Loại các cụm vô nghĩa bóc nhầm (vd "Hát cho bé nghe" -> "cho bé")
+        if song_query and (len(song_query) < 2 or song_query.lower() in _SONG_STOPWORDS):
+            song_query = None
+        return {"mode": "song", "song_query": song_query, "bgm_mood": "playful"}
+
+    if any(keyword in lowered for keyword in _STORY_KEYWORDS):
+        bgm_mood = (
+            "playful"
+            if any(hint in lowered for hint in _PLAYFUL_HINTS)
+            else "gentle"
+        )
+        return {"mode": "story", "song_query": None, "bgm_mood": bgm_mood}
+
+    return {"mode": None, "song_query": None, "bgm_mood": None}
+
+
 class ChatResponse(BaseModel):
     """Dữ liệu đầu ra trả về từ endpoint /chat."""
 
@@ -153,6 +205,27 @@ class ChatResponse(BaseModel):
     tools_used: list[str] = Field(
         default_factory=list,
         description="Danh sách các hàm công cụ (Function Calling) Bibo đã sử dụng để trả lời.",
+    )
+    mode: Optional[str] = Field(
+        default=None,
+        description=(
+            "Chế độ nội dung Backend nhận diện: 'story' (kể chuyện), 'song' (hát/phát nhạc) "
+            "hoặc null (trò chuyện thường). Frontend dùng để bật nhạc nền + animation phù hợp."
+        ),
+    )
+    song_query: Optional[str] = Field(
+        default=None,
+        description=(
+            "Tên bài hát bé yêu cầu (nếu mode='song'). Frontend nhúng thẻ YouTube mini "
+            "để bé vừa nghe Bibo vừa thưởng thức trọn vẹn bài hát."
+        ),
+    )
+    bgm_mood: Optional[str] = Field(
+        default=None,
+        description=(
+            "Thể loại nhạc nền gợi ý: 'gentle' (truyện cổ tích êm dịu) hoặc "
+            "'playful' (phiêu lưu vui nhộn / bài hát thiếu nhi)."
+        ),
     )
 
 
@@ -238,12 +311,18 @@ async def chat_with_bibo(
         "có" if audio_base64 else "không",
     )
 
+    # Nhận diện chế độ nội dung (truyện/bài hát) để Frontend bật nhạc nền & thẻ YouTube
+    content_mode = detect_content_mode(payload.message)
+
     return ChatResponse(
         reply=result.reply,
         audio_base64=audio_base64,
         session_id=result.session_id,
         blocked=result.blocked,
         tools_used=result.tools_used,
+        mode=content_mode["mode"],
+        song_query=content_mode["song_query"],
+        bgm_mood=content_mode["bgm_mood"],
     )
 
 

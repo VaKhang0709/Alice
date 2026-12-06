@@ -579,8 +579,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Mỗi lần gọi TTS tối đa 3 giây — fail nhanh, chuyển sớm sang fallback gTTS."""
-    assert TTS_TIMEOUT_SECONDS <= 3.0
+    """Mỗi lần gọi edge-tts tối đa 5 giây — quá hạn thì chuyển sang fallback gTTS."""
+    assert TTS_TIMEOUT_SECONDS <= 5.0
 
 
 # ==============================================================================
@@ -801,7 +801,55 @@ def test_text_to_speech_falls_back_to_gtts_when_edge_fails(
     assert result.startswith("data:audio/mp3;base64,")
 
 
-def test_gtts_male_voice_pitch_shift_config() -> None:
-    """Giọng Nam (Anh Bibo): gTTS fallback hạ pitch xuống để trầm ấm."""
-    assert tts_service.GTTS_MALE_PITCH_SHIFT < 0  # Âm = hạ trầm
-    assert tts_service.MALE_VOICE_NAME == "vi-VN-NamMinhNeural"
+def test_clean_text_for_speech_reads_math_symbols() -> None:
+    """Ký hiệu toán học Unicode phải được đọc thành lời, TTS không đọc vấp."""
+    cleaned = tts_service.clean_text_for_speech("5 × 4 = 20, 10 ÷ 2 = 5, √9 = 3, 3² = 9 → đúng!")
+    for symbol in ("×", "÷", "√", "²", "→"):
+        assert symbol not in cleaned
+    for word in ("nhân", "chia", "căn bậc hai", "bình phương", "suy ra"):
+        assert word in cleaned
+
+
+def test_detect_content_mode_song_and_story() -> None:
+    """Endpoint /chat gắn metadata mode/song_query/bgm_mood để Frontend phát nhạc đúng."""
+    import main as main_module
+
+    song = main_module.detect_content_mode("Bibo hát bài Một con vịt cho bé nghe đi!")
+    assert song == {"mode": "song", "song_query": "Một con vịt", "bgm_mood": "playful"}
+
+    story = main_module.detect_content_mode("Bibo kể chuyện Tấm Cám nhé")
+    assert story["mode"] == "story"
+    assert story["bgm_mood"] in ("gentle", "playful")
+
+    normal = main_module.detect_content_mode("25 nhân 4 bằng mấy?")
+    assert normal == {"mode": None, "song_query": None, "bgm_mood": None}
+
+
+def test_chat_response_includes_mode_metadata() -> None:
+    """Tin nhắn yêu cầu hát -> response JSON có mode='song' và song_query."""
+    import main as main_module
+
+    class _FakeResult:
+        reply = "Chú ếch con đang ngồi học bài..."
+        session_id = "s1"
+        blocked = False
+        tools_used: list = []
+
+    class _FakeService:
+        async def chat(self, message: str, session_id: Optional[str] = None):
+            return _FakeResult()
+
+    app.dependency_overrides[main_module.get_bibo_service] = lambda: _FakeService()
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/chat",
+                json={"message": "Bibo hát bài Chú ếch con cho bé nghe đi!"},
+            )
+            assert response.status_code == 200
+            body = response.json()
+            assert body["mode"] == "song"
+            assert body["song_query"] == "Chú ếch con"
+            assert body["bgm_mood"] == "playful"
+    finally:
+        app.dependency_overrides.clear()

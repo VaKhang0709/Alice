@@ -119,6 +119,8 @@ export default function App() {
   const [isCelebrating, setIsCelebrating] = useState(false); // Bibo đang nhảy mừng
   // "song" = Bibo đang hát -> nhảy múa | "story" = đang kể chuyện -> đung đưa ấm áp
   const [speakingMood, setSpeakingMood] = useState(null);
+  // Thể loại nhạc nền Backend gợi ý: "gentle" (truyện êm) | "playful" (hát/phiêu lưu)
+  const [bgmMood, setBgmMood] = useState("gentle");
   // Tỉnh/thành phố thực tế của bé (tự dò qua geolocation / IP)
   const [city, setCity] = useState("");
   // Truyện/bài hát đang được gợi ý trên nút bấm (đổi ngẫu nhiên sau mỗi lần bấm)
@@ -161,15 +163,30 @@ export default function App() {
     };
   }, []);
 
-  // NHẠC NỀN: Bibo bắt đầu nói/kể/hát -> fade-in nhạc hộp nhẹ nhàng;
-  // nói xong -> fade-out mượt mà
+  // NHẠC NỀN THÔNG MINH: CHỈ phát khi Bibo kể chuyện (storytelling) hoặc hát (dancing).
+  // Nói chuyện thường, giải toán, báo thời tiết, tra Wikipedia, nghe bé nói -> TẮT
+  // để giọng Bibo luôn rõ ràng, không bị nhạc át.
+  // Trạng thái tổng hợp cho nhân vật 3D: nhảy mừng ưu tiên cao nhất,
+  // rồi hát (dancing) / kể chuyện (storytelling), rồi lip-sync, cuối cùng trạng thái nền
+  const avatarStatus = isCelebrating
+    ? "celebrate"
+    : isSpeaking && speakingMood === "song"
+      ? "dancing"
+      : isSpeaking && speakingMood === "story"
+        ? "storytelling"
+        : isSpeaking
+          ? "speaking"
+          : status;
+
   useEffect(() => {
-    if (isSpeaking) {
-      startBgm();
+    if (avatarStatus === "dancing") {
+      startBgm("playful"); // Bài hát thiếu nhi -> nhạc marimba vui nhộn
+    } else if (avatarStatus === "storytelling") {
+      startBgm(bgmMood); // Truyện cổ tích -> hộp âm nhạc êm / phiêu lưu -> vui
     } else {
       stopBgm();
     }
-  }, [isSpeaking]);
+  }, [avatarStatus, bgmMood]);
 
   // TỰ DÒ VỊ TRÍ BÉ: ưu tiên gọi ipapi.co (nhanh, không cần quyền), 
   // nếu thất bại thì thử geolocation (chính xác hơn nhưng cần quyền).
@@ -312,13 +329,19 @@ export default function App() {
             text: data.reply,
             audio: data.audio_base64,
             toolsUsed: data.tools_used || [],
+            // Thẻ nhạc YouTube mini khi bé yêu cầu bài hát cụ thể
+            songQuery: data.mode === "song" ? data.song_query || null : null,
           },
         ]);
 
         // Tự động phát giọng nói của Bibo ngay khi nhận được (avatar nhép miệng theo)
         playPop(); // "ting" báo Bibo vừa trả lời xong
-        // Áp dụng mood từ nút gợi ý nhanh: hát -> nhảy múa, kể chuyện -> đung đưa
-        setSpeakingMood(pendingMoodRef.current);
+        // Áp dụng mood: ưu tiên mood từ nút gợi ý nhanh, nếu không thì dùng
+        // chế độ Backend nhận diện (bé tự gõ "hát bài..." vẫn nhảy múa đúng điệu)
+        const backendMood =
+          data.mode === "song" ? "song" : data.mode === "story" ? "story" : null;
+        setSpeakingMood(pendingMoodRef.current ?? backendMood);
+        if (data.bgm_mood) setBgmMood(data.bgm_mood); // gentle / playful cho nhạc nền
         pendingMoodRef.current = null;
         if (data.audio_base64) {
           playVoiceReply(data.audio_base64); // Giọng edge-tts thật (có lip-sync chính xác)
@@ -461,17 +484,6 @@ export default function App() {
   );
 
   // ------------------------- GIAO DIỆN FACE-TO-FACE -------------------------
-  // Trạng thái cho nhân vật 3D: nhảy mừng ưu tiên cao nhất, rồi hát/kể chuyện, lip-sync
-  const avatarStatus = isCelebrating
-    ? "celebrate"
-    : isSpeaking && speakingMood === "song"
-      ? "dancing"
-      : isSpeaking && speakingMood === "story"
-        ? "storytelling"
-        : isSpeaking
-          ? "speaking"
-          : status;
-
   return (
     <div className="relative flex h-dvh flex-col bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
       {/* Header nổi: logo Bibo + nút chơi lại (đè nhẹ lên sân khấu 3D) */}

@@ -26,7 +26,6 @@ from typing import Optional
 
 import edge_tts
 from gtts import gTTS
-from pydub import AudioSegment
 
 from config import (
     TTS_MAX_ATTEMPTS,
@@ -39,7 +38,8 @@ from config import (
 logger = logging.getLogger(__name__)
 
 # --- Hằng số cấu hình Fallback gTTS ---
-GTTS_MALE_PITCH_SHIFT = -4  # Giảm 4 semitones (quãng tư) để có giọng nam trầm ấm
+# KHÔNG dùng pydub/ffmpeg: giọng Nam thật do edge-tts (vi-VN-NamMinhNeural) đảm nhiệm;
+# gTTS chỉ là lớp dự phòng "không bao giờ câm" khi edge-tts sập mạng.
 GTTS_TIMEOUT_SECONDS: float = 5.0  # Thời gian chờ tối đa cho gTTS
 MALE_VOICE_NAME = "vi-VN-NamMinhNeural"
 
@@ -60,6 +60,23 @@ _LATEX_SYMBOLS = {
     "\\pm": " cộng hoặc trừ ",
     "\\sqrt": " căn bậc hai của ",
     "\\%": " phần trăm ",
+}
+
+# Ký hiệu toán học Unicode thường gặp -> đọc thành lời (TTS không đọc vấp)
+_MATH_SYMBOLS = {
+    "×": " nhân ",
+    "÷": " chia ",
+    "√": " căn bậc hai của ",
+    "²": " bình phương ",
+    "³": " lập phương ",
+    "→": " suy ra ",
+    "≈": " xấp xỉ ",
+    "≠": " khác ",
+    "≤": " nhỏ hơn hoặc bằng ",
+    "≥": " lớn hơn hoặc bằng ",
+    "±": " cộng hoặc trừ ",
+    "°": " độ ",
+    "%": " phần trăm ",
 }
 
 
@@ -110,6 +127,9 @@ def clean_text_for_speech(text: str) -> str:
     # Thay ký hiệu LaTeX bằng lời đọc tiếng Việt
     for symbol, spoken in _LATEX_SYMBOLS.items():
         cleaned = cleaned.replace(symbol, spoken)
+    # Thay ký hiệu toán học Unicode (×, ÷, √, ²...) bằng lời đọc tiếng Việt
+    for symbol, spoken in _MATH_SYMBOLS.items():
+        cleaned = cleaned.replace(symbol, spoken)
     # Gỡ ký tự định dạng Markdown còn sót lại
     cleaned = _MARKDOWN_CHARS_RE.sub(" ", cleaned)
     # Gỡ emoji
@@ -147,15 +167,16 @@ async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]
 
 async def _synthesize_gtts_to_data_url(speech_text: str, voice: str) -> Optional[str]:
     """
-    TẠO AUDIO DỰ PHÒNG bằng Google Translate TTS (gTTS) khi edge-tts gặp sự cố.
-    
-    gTTS thường chậm nhưng cực kỳ ổn định. Vì gTTS chỉ có 1 giọng đọc mặc định (tương đối nữ),
-    nếu người dùng chọn 'Anh Bibo' (NamMinh), chúng ta cần dùng pydub để ép trầm giọng xuống.
+    TẠO AUDIO DỰ PHÒNG bằng Google Translate TTS (gTTS) khi edge-tts gặp sự cố mạng.
+
+    gTTS chậm hơn nhưng cực kỳ ổn định (kết nối Google). Không cần ffmpeg/pydub —
+    ghi MP3 thẳng vào io.BytesIO rồi encode Base64. Khi mạng ổn định trở lại,
+    edge-tts sẽ tự phục hồi ở request sau (giọng NamMinh thật cho "Anh Bibo").
     """
     loop = asyncio.get_running_loop()
 
     def _create_gtts_audio() -> bytes:
-        # Tạo gTTS (chỉ chạy đồng bộ, nên phải đưa vào thread pool)
+        # gTTS chỉ chạy đồng bộ -> đưa vào thread pool để không chặn event loop
         tts = gTTS(text=speech_text, lang="vi", slow=False)
         mp3_io = io.BytesIO()
         tts.write_to_fp(mp3_io)
@@ -163,43 +184,12 @@ async def _synthesize_gtts_to_data_url(speech_text: str, voice: str) -> Optional
         return mp3_io.read()
 
     try:
-        # 1. Lấy audio gốc từ gTTS (tối đa GTTS_TIMEOUT_SECONDS giây)
         audio_bytes = await asyncio.wait_for(
             loop.run_in_executor(None, _create_gtts_audio),
-            timeout=GTTS_TIMEOUT_SECONDS
+            timeout=GTTS_TIMEOUT_SECONDS,
         )
-        
-        # 2. Xử lý thay đổi Pitch (Giọng Nam) nếu được yêu cầu
-        # Lưu ý: pydub cần ffmpeg để xử lý mp3
-        if voice == MALE_VOICE_NAME:
-            def _lower_pitch() -> bytes:
-                audio = AudioSegment.from_file(io.BytesIO(audio_bytes), format="mp3")
-                # Thuật toán hạ Pitch bằng cách thay đổi tốc độ khung hình (frame rate)
-                # sau đó ép về 44.1kHz để duy trì tốc độ nói (speed) bình thường.
-                octaves = GTTS_MALE_PITCH_SHIFT / 12.0
-                new_sample_rate = int(audio.frame_rate * (2.0 ** octaves))
-                lowered_audio = audio._spawn(audio.raw_data, overrides={'frame_rate': new_sample_rate})
-                lowered_audio = lowered_audio.set_frame_rate(44100)
-                
-                out_io = io.BytesIO()
-                lowered_audio.export(out_io, format="mp3", bitrate="128k")
-                out_io.seek(0)
-                return out_io.read()
-                
-            try:
-                audio_bytes = await asyncio.wait_for(
-                    loop.run_in_executor(None, _lower_pitch),
-                    timeout=3.0
-                )
-            except Exception as e:
-                # Nếu máy không có ffmpeg, dùng tạm giọng gốc thay vì ném lỗi
-                logger.warning("Không thể hạ pitch giọng nam bằng pydub (cần ffmpeg): %s", e)
-                print(f"DEBUG: Lỗi hạ pitch pydub: {e}")
-
-        # 3. Trả về Data URL
         encoded = base64.b64encode(audio_bytes).decode("ascii")
         return f"data:audio/mp3;base64,{encoded}"
-        
     except Exception as exc:
         logger.warning("gTTS fallback thất bại: %s", exc)
         return None
