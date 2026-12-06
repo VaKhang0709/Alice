@@ -1,4 +1,4 @@
-import { RefreshCw, Send } from "lucide-react";
+import { RefreshCw, Send, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { chatWithBibo, resetSession } from "./api";
 import Avatar3D from "./components/Avatar3D";
@@ -41,6 +41,40 @@ const CELEBRATE_RE =
   /(chúc mừng|sinh nhật|giỏi quá|tuyệt vời|hoan hô|xuất sắc|đúng rồi|thông minh quá)/i;
 const CELEBRATE_DURATION_MS = 3400; // thời gian nhảy mừng trước khi về trạng thái thường
 
+// Câu chào mẫu để nghe thử giọng ngay khi bấm đổi giọng
+const VOICE_SAMPLES = {
+  "vi-VN-HoaiMyNeural": "Chị Bibo chào bé nha!",
+  "vi-VN-NamMinhNeural": "Chào bé, anh là Bibo đây!",
+};
+
+// Thanh gợi ý nhanh: bé bấm là gửi ngay, kèm "mood" điều khiển điệu nhảy của Bibo
+const QUICK_PROMPTS = [
+  {
+    icon: "📖",
+    label: "Kể chuyện cổ tích",
+    text: "Bibo kể cho bé nghe một chuyện cổ tích hay đi, ví dụ chuyện Thỏ và Rùa!",
+    mood: "story",
+  },
+  {
+    icon: "🎵",
+    label: "Hát cho bé nghe",
+    text: "Bibo hát bài Chú ếch con cho bé nghe đi!",
+    mood: "song",
+  },
+  {
+    icon: "🧮",
+    label: "Đố toán vui",
+    text: "Bibo đố bé một bài toán vui đi!",
+    mood: null,
+  },
+  {
+    icon: "🌦️",
+    label: "Xem thời tiết",
+    text: "Bibo ơi, thời tiết ở thành phố của bé hôm nay thế nào?",
+    mood: null,
+  },
+];
+
 /** Tạo mã phiên mới và lưu vào localStorage để Bibo nhớ ngữ cảnh giữa các lần mở app */
 function createSessionId() {
   return crypto.randomUUID();
@@ -57,6 +91,8 @@ export default function App() {
   );
   const [isSpeaking, setIsSpeaking] = useState(false); // Bibo đang đọc câu trả lời
   const [isCelebrating, setIsCelebrating] = useState(false); // Bibo đang nhảy mừng
+  // "song" = Bibo đang hát -> nhảy múa | "story" = đang kể chuyện -> đung đưa ấm áp
+  const [speakingMood, setSpeakingMood] = useState(null);
   // Giọng đọc bé chọn (Chị Bibo / Anh Bibo) — lưu lại cho lần mở app sau
   const [voice, setVoice] = useState(
     () => localStorage.getItem("bibo_voice") || VOICE_OPTIONS[0].id,
@@ -65,6 +101,7 @@ export default function App() {
   const recognitionRef = useRef(null); // Giữ đối tượng SpeechRecognition
   const chatEndRef = useRef(null); // Neo cuộn xuống cuối khung chat
   const celebrateTimerRef = useRef(null); // Timer tắt trạng thái nhảy mừng
+  const pendingMoodRef = useRef(null); // Mood chờ áp dụng cho câu trả lời sắp tới
 
   const speechSupported = Boolean(SpeechRecognition);
 
@@ -98,7 +135,10 @@ export default function App() {
     const audio = playVoice(dataUrl);
     if (!audio) return;
     setIsSpeaking(true);
-    const handleDone = () => setIsSpeaking(false);
+    const handleDone = () => {
+      setIsSpeaking(false);
+      setSpeakingMood(null); // Hết nói/hát -> Bibo về tư thế thường
+    };
     audio.onended = handleDone;
     audio.onerror = handleDone;
   }, []);
@@ -111,11 +151,28 @@ export default function App() {
       const utterance = speakBrowserVoice(text, voice);
       if (!utterance) return;
       setIsSpeaking(true);
-      const handleDone = () => setIsSpeaking(false);
+      const handleDone = () => {
+        setIsSpeaking(false);
+        setSpeakingMood(null); // Hết nói/hát -> Bibo về tư thế thường
+      };
       utterance.onend = handleDone;
       utterance.onerror = handleDone;
     },
     [voice],
+  );
+
+  // NGHE THỬ GIỌNG: phát ngay câu chào mẫu bằng giọng vừa chọn để xác nhận
+  const previewVoice = useCallback((voiceId) => {
+    const sample = VOICE_SAMPLES[voiceId] || VOICE_SAMPLES["vi-VN-HoaiMyNeural"];
+    speakBrowserVoice(sample, voiceId);
+  }, []);
+
+  const handleSelectVoice = useCallback(
+    (voiceId) => {
+      setVoice(voiceId);
+      previewVoice(voiceId); // Bấm đổi giọng là nghe thử luôn
+    },
+    [previewVoice],
   );
 
   // Bibo nhảy mừng xoay vòng khi câu trả lời chứa lời chúc mừng / khen ngợi
@@ -170,6 +227,9 @@ export default function App() {
 
         // Tự động phát giọng nói của Bibo ngay khi nhận được (avatar nhép miệng theo)
         playPop(); // "ting" báo Bibo vừa trả lời xong
+        // Áp dụng mood từ nút gợi ý nhanh: hát -> nhảy múa, kể chuyện -> đung đưa
+        setSpeakingMood(pendingMoodRef.current);
+        pendingMoodRef.current = null;
         if (data.audio_base64) {
           playVoiceReply(data.audio_base64); // Giọng edge-tts thật (có lip-sync chính xác)
         } else {
@@ -268,9 +328,26 @@ export default function App() {
     setMessages([WELCOME_MESSAGE]);
   }, [sessionId]);
 
+  // ------------------------- GỢI Ý NHANH (QUICK PROMPTS) -------------------------
+  const handleQuickPrompt = useCallback(
+    (prompt) => {
+      pendingMoodRef.current = prompt.mood; // "song" -> Bibo nhảy múa khi hát
+      sendMessage(prompt.text);
+    },
+    [sendMessage],
+  );
+
   // ------------------------- GIAO DIỆN FACE-TO-FACE -------------------------
-  // Trạng thái cho nhân vật 3D: nhảy mừng ưu tiên cao nhất, rồi tới lip-sync nói
-  const avatarStatus = isCelebrating ? "celebrate" : isSpeaking ? "speaking" : status;
+  // Trạng thái cho nhân vật 3D: nhảy mừng ưu tiên cao nhất, rồi hát/kể chuyện, lip-sync
+  const avatarStatus = isCelebrating
+    ? "celebrate"
+    : isSpeaking && speakingMood === "song"
+      ? "dancing"
+      : isSpeaking && speakingMood === "story"
+        ? "storytelling"
+        : isSpeaking
+          ? "speaking"
+          : status;
 
   return (
     <div className="relative flex h-dvh flex-col bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
@@ -345,40 +422,32 @@ export default function App() {
         </div>
       </section>
 
-      {/* FLOATING BOTTOM BAR: dòng trạng thái + thanh điều khiển nổi */}
-      <footer className="flex shrink-0 flex-col items-center gap-1 px-3 pt-1 pb-3">
+      {/* FLOATING BOTTOM BAR: trạng thái + gợi ý nhanh + thanh điều khiển nổi */}
+      <footer className="flex shrink-0 flex-col items-center gap-1.5 px-3 pt-1 pb-3">
         <StatusIndicator status={status} speechSupported={speechSupported} />
 
-        <div className="flex w-full max-w-3xl items-end gap-2 rounded-[2rem] bg-white/85 p-2 pl-3 shadow-2xl backdrop-blur">
-          {/* Ô nhập chữ bo tròn + nút gửi nằm gọn bên trong */}
-          <form
-            className="flex min-w-0 flex-1 items-center gap-2 pb-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              sendMessage(inputText);
-            }}
-          >
-            <input
-              type="text"
-              value={inputText}
-              onChange={(event) => setInputText(event.target.value)}
-              placeholder="Gõ câu hỏi cho Bibo ở đây nhé bé..."
-              maxLength={1000}
-              className="h-12 min-w-0 flex-1 rounded-full border-2 border-amber-300 bg-white px-5 text-lg text-slate-700 shadow-inner placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
-              aria-label="Ô nhập câu hỏi cho Bibo"
-            />
+        {/* THANH GỢI Ý NHANH: kể chuyện / hát / đố toán / thời tiết */}
+        <div
+          className="chat-scroll flex w-full max-w-3xl justify-start gap-2 overflow-x-auto pb-0.5 sm:justify-center"
+          aria-label="Gợi ý nhanh cho bé"
+        >
+          {QUICK_PROMPTS.map((prompt) => (
             <button
-              type="submit"
-              disabled={!inputText.trim() || status === "thinking"}
-              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-              aria-label="Gửi câu hỏi"
+              key={prompt.label}
+              type="button"
+              onClick={() => handleQuickPrompt(prompt)}
+              disabled={status === "thinking"}
+              className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border-2 border-amber-200 bg-white/90 px-3.5 py-1.5 text-sm font-bold whitespace-nowrap text-amber-700 shadow-md transition-all hover:scale-105 hover:bg-amber-50 active:scale-95 disabled:opacity-50"
             >
-              <Send size={22} strokeWidth={2.5} aria-hidden="true" />
+              <span aria-hidden="true">{prompt.icon}</span> {prompt.label}
             </button>
-          </form>
+          ))}
+        </div>
 
-          {/* NÚT MICRO TO TRÒN ẤN TƯỢNG ở giữa thanh điều khiển */}
-          <div className="-mt-10 shrink-0">
+        {/* Thanh điều khiển chính */}
+        <div className="flex w-full max-w-3xl flex-col items-center gap-1 rounded-[2rem] bg-white/85 p-2 shadow-2xl backdrop-blur">
+          {/* NÚT MICRO TO TRÒN nổi bật chính giữa, nhô lên khỏi thanh */}
+          <div className="-mt-9 shrink-0">
             <MicButton
               isListening={status === "listening"}
               disabled={status === "thinking"}
@@ -386,29 +455,67 @@ export default function App() {
             />
           </div>
 
-          {/* 2 nút chuyển giọng nói: Chị Bibo / Anh Bibo */}
-          <div
-            className="flex shrink-0 items-center gap-1 self-center rounded-full bg-amber-100/80 p-1"
-            role="group"
-            aria-label="Chọn giọng đọc của Bibo"
-          >
-            {VOICE_OPTIONS.map((option) => (
+          <div className="flex w-full items-center gap-2">
+            {/* Ô nhập chữ bo tròn + nút gửi nằm gọn bên trong */}
+            <form
+              className="flex min-w-0 flex-1 items-center gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                sendMessage(inputText);
+              }}
+            >
+              <input
+                type="text"
+                value={inputText}
+                onChange={(event) => setInputText(event.target.value)}
+                placeholder="Gõ câu hỏi cho Bibo ở đây nhé bé..."
+                maxLength={1000}
+                className="h-12 min-w-0 flex-1 rounded-full border-2 border-amber-300 bg-white px-5 text-lg text-slate-700 shadow-inner placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+                aria-label="Ô nhập câu hỏi cho Bibo"
+              />
               <button
-                key={option.id}
-                type="button"
-                onClick={() => setVoice(option.id)}
-                title={option.hint}
-                aria-pressed={voice === option.id}
-                className={`flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-sm font-bold whitespace-nowrap transition-all ${
-                  voice === option.id
-                    ? "bg-amber-400 text-white shadow"
-                    : "text-slate-500 hover:bg-amber-200/70 active:scale-95"
-                }`}
+                type="submit"
+                disabled={!inputText.trim() || status === "thinking"}
+                className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                aria-label="Gửi câu hỏi"
               >
-                <span aria-hidden="true">{option.icon}</span>
-                <span className="hidden sm:inline">{option.label}</span>
+                <Send size={22} strokeWidth={2.5} aria-hidden="true" />
               </button>
-            ))}
+            </form>
+
+            {/* 2 nút chuyển giọng + nút loa nghe thử giọng đang chọn */}
+            <div
+              className="flex shrink-0 items-center gap-1 rounded-full bg-amber-100/80 p-1"
+              role="group"
+              aria-label="Chọn giọng đọc của Bibo"
+            >
+              {VOICE_OPTIONS.map((option) => (
+                <button
+                  key={option.id}
+                  type="button"
+                  onClick={() => handleSelectVoice(option.id)}
+                  title={option.hint}
+                  aria-pressed={voice === option.id}
+                  className={`flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-sm font-bold whitespace-nowrap transition-all ${
+                    voice === option.id
+                      ? "bg-amber-400 text-white shadow"
+                      : "text-slate-500 hover:bg-amber-200/70 active:scale-95"
+                  }`}
+                >
+                  <span aria-hidden="true">{option.icon}</span>
+                  <span className="hidden sm:inline">{option.label}</span>
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => previewVoice(voice)}
+                title="Nghe thử giọng đang chọn"
+                aria-label="Nghe thử giọng đang chọn"
+                className="flex cursor-pointer items-center justify-center rounded-full p-1.5 text-slate-500 transition-all hover:bg-amber-200/70 active:scale-95"
+              >
+                <Volume2 size={18} strokeWidth={2.5} aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       </footer>

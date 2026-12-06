@@ -26,6 +26,7 @@ from typing import Optional
 import edge_tts
 
 from config import (
+    TTS_MAX_ATTEMPTS,
     TTS_PITCH,
     TTS_RATE,
     TTS_TIMEOUT_SECONDS,
@@ -155,21 +156,31 @@ async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optio
     chosen_voice = (voice or TTS_VOICE).strip() or TTS_VOICE
     print(f"🎤 Đang tạo giọng: {chosen_voice}")
 
-    # CHỈ THỬ ĐÚNG 1 GIỌNG với timeout ngắn (mặc định 2s). Mạng Việt Nam hay làm
-    # edge-tts bị timeout nên không retry nhiều giọng (tốn 8s vô ích) — lỗi thì
-    # bỏ qua NGAY để trả text siêu tốc; Frontend sẽ dùng Web Speech API đọc thay.
-    try:
-        return await asyncio.wait_for(
-            _synthesize_to_data_url(speech_text, chosen_voice),
-            timeout=TTS_TIMEOUT_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        logger.warning(
-            "TTS giọng %s quá thời gian chờ (%.1fs) — bỏ qua audio, trả text ngay.",
-            chosen_voice,
-            TTS_TIMEOUT_SECONDS,
-        )
-    except Exception as exc:
-        logger.warning("TTS giọng %s thất bại: %s — bỏ qua audio.", chosen_voice, exc)
+    # Thử tối đa TTS_MAX_ATTEMPTS lần với ĐÚNG giọng bé đã chọn (mạng hay chập chờn).
+    # Mỗi lần tối đa TTS_TIMEOUT_SECONDS giây. Hết lượt vẫn lỗi -> trả text ngay,
+    # Frontend sẽ dùng Web Speech API đọc thay (Bibo không bao giờ bị "câm").
+    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
+        try:
+            return await asyncio.wait_for(
+                _synthesize_to_data_url(speech_text, chosen_voice),
+                timeout=TTS_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "TTS giọng %s quá thời gian chờ (%.1fs, lần %d/%d).",
+                chosen_voice,
+                TTS_TIMEOUT_SECONDS,
+                attempt,
+                TTS_MAX_ATTEMPTS,
+            )
+        except Exception as exc:
+            logger.warning(
+                "TTS giọng %s thất bại (lần %d/%d): %s",
+                chosen_voice,
+                attempt,
+                TTS_MAX_ATTEMPTS,
+                exc,
+            )
 
+    logger.error("TTS giọng %s thất bại sau %d lần thử — trả về chỉ văn bản.", chosen_voice, TTS_MAX_ATTEMPTS)
     return None

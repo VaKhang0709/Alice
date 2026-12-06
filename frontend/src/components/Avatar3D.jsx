@@ -25,7 +25,8 @@ const MODEL_URL = "/models/bibo.glb";
  * Mọi chuyển động đều dùng MathUtils.damp nên mượt ở mọi tốc độ khung hình.
  *
  * @param {React.RefObject} bodyRef - ref của <group> gốc chứa nhân vật
- * @param {string} status - "idle" | "listening" | "thinking" | "speaking" | "celebrate"
+ * @param {string} status - "idle" | "listening" | "thinking" | "speaking"
+ *   | "celebrate" | "dancing" | "storytelling"
  * @param {object} options - { bones: {head, wingL, wingR, tail}, baseY: vị trí Y gốc }
  */
 function useProceduralMotion(bodyRef, status, options = {}) {
@@ -79,6 +80,35 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       body.rotation.y = Math.atan2(Math.sin(body.rotation.y), Math.cos(body.rotation.y));
     }
 
+    // ---------- DANCING / SINGING: nhảy múa tưng bừng theo nhịp hát ----------
+    if (status === "dancing") {
+      const beat = Math.abs(Math.sin(t * 4.2)); // nhịp nhảy đều đặn
+
+      body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
+      body.rotation.z = Math.sin(t * 4.2) * 0.08; // lắc người theo nhịp
+      body.rotation.y = Math.sin(t * 2.1) * 0.45; // xoay nhẹ thân mình qua lại
+      body.position.y = baseY + beat * 0.4; // nhún chân nhảy lên cao liên tục
+
+      scaleY = 1 + beat * 0.08;
+      scaleXZ = 1 - beat * 0.05;
+      body.scale.set(scaleXZ, scaleY, scaleXZ);
+
+      // Khung xương: vỗ 2 cánh liên tục rất vui mắt + đầu nhún theo nhịp
+      const rest = restPoseRef.current;
+      if (bones && rest) {
+        const wingFlap = Math.sin(t * 9) * 0.55;
+        if (bones.wingL && rest.wingL) bones.wingL.rotation.z = rest.wingL.z + wingFlap;
+        if (bones.wingR && rest.wingR) bones.wingR.rotation.z = rest.wingR.z - wingFlap;
+        if (bones.head && rest.head) {
+          bones.head.rotation.x = rest.head.x + Math.sin(t * 4.2) * 0.18;
+        }
+        if (bones.tail && rest.tail) {
+          bones.tail.rotation.y = rest.tail.y + Math.sin(t * 9) * 0.3;
+        }
+      }
+      return;
+    }
+
     // ---------- IDLE: bập bênh lơ lửng theo nhịp thở + thân hơi xoay theo chuột ----------
     const floatY = Math.sin(t * 2) * 0.05; // Lơ lửng theo nhịp sin
     let targetRotX = 0;
@@ -99,6 +129,14 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       targetRotZ = 0.14;
       targetRotY = Math.sin(t * 1.5) * 0.16;
       targetRotX = -0.04;
+    }
+
+    // ---------- STORYTELLING (kể chuyện): đung đưa chậm rãi, ấm áp, lắng đọng ----------
+    if (status === "storytelling") {
+      targetRotZ = Math.sin(t * 1.1) * 0.09; // thân hình đung đưa chậm rãi
+      targetRotY = Math.sin(t * 0.6) * 0.12;
+      targetRotX = 0.03; // hơi cúi nhẹ như đang kể cho bé nghe
+      targetY = baseY + Math.sin(t * 1.4) * 0.04;
     }
 
     body.rotation.x = MathUtils.damp(body.rotation.x, targetRotX, 4, delta);
@@ -129,13 +167,23 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       // ĐẦU nhìn theo con trỏ chuột: cảm giác Bibo đang nhìn thẳng vào bé
       if (bones.head && rest.head) {
         const headTargetY = rest.head.y + pointerX * 0.5;
-        const headTargetX = rest.head.x - pointerY * 0.3;
+        // Nói chuyện: đầu GẬT GÙ theo nhịp nói; Kể chuyện: NGHIÊNG ĐẦU lắng đọng
+        let headTargetX = rest.head.x - pointerY * 0.3;
+        let headTargetZ = rest.head.z;
+        if (status === "speaking") {
+          headTargetX += Math.sin(t * 8) * voice * 0.3;
+        }
+        if (status === "storytelling") {
+          headTargetZ += 0.14;
+        }
         bones.head.rotation.y = MathUtils.damp(bones.head.rotation.y, headTargetY, 6, delta);
         bones.head.rotation.x = MathUtils.damp(bones.head.rotation.x, headTargetX, 6, delta);
+        bones.head.rotation.z = MathUtils.damp(bones.head.rotation.z, headTargetZ, 5, delta);
       }
 
-      // CÁNH: idle lắc lư nhẹ, speaking vỗ cánh vui nhộn theo biên độ giọng nói
-      const wingFlap = status === "speaking" ? voice * 0.7 : Math.sin(t * 2.2) * 0.08;
+      // CÁNH: idle lắc lư nhẹ, speaking đập cánh nhẹ nhàng theo biên độ giọng nói
+      const wingFlap =
+        status === "speaking" ? voice * 0.7 : Math.sin(t * 2.2) * 0.08;
       if (bones.wingL && rest.wingL) {
         bones.wingL.rotation.z = rest.wingL.z + wingFlap;
       }
@@ -455,7 +503,8 @@ class EnvironmentFallback extends Component {
 
 /**
  * Khung Canvas 3D face-to-face chính của Bibo.
- * Props: status = "idle" | "listening" | "thinking" | "speaking" | "celebrate"
+ * Props: status = "idle" | "listening" | "thinking" | "speaking"
+ *   | "celebrate" | "dancing" | "storytelling"
  */
 export default function Avatar3D({ status = "idle" }) {
   return (
@@ -491,9 +540,19 @@ export default function Avatar3D({ status = "idle" }) {
           </Suspense>
         </GlbErrorBoundary>
 
+        {/* BỤC SÂN KHẤU tròn phát sáng nhẹ dưới chân Bibo */}
+        <mesh position={[0, -1.34, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <circleGeometry args={[1.55, 48]} />
+          <meshBasicMaterial color="#ffd166" transparent opacity={0.28} />
+        </mesh>
+        <mesh position={[0, -1.335, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <ringGeometry args={[1.55, 1.78, 48]} />
+          <meshBasicMaterial color="#fbbf24" transparent opacity={0.5} />
+        </mesh>
+
         {/* Đổ bóng mềm dưới chân — tạo cảm giác chân thực, mềm mại */}
         <ContactShadows
-          position={[0, -1.35, 0]}
+          position={[0, -1.37, 0]}
           opacity={0.4}
           scale={5}
           blur={2.4}

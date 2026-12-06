@@ -42,7 +42,10 @@ SYSTEM_INSTRUCTION: str = (
     "Nếu trẻ hỏi những điều không phù hợp, hãy khéo léo từ chối và hướng trẻ sang chủ đề học tập. "
     "Mỗi câu trả lời chỉ dài tối đa 2-3 câu thôi nhé. "
     "Tuyệt đối không dùng chữ kiểu trang trí (ký tự Unicode kiểu cách như 𝓒𝓗Ú𝓝𝓖) "
-    "và không lạm dụng icon/emoji — mỗi câu trả lời tối đa 1 icon thân thiện thôi nhé."
+    "và không lạm dụng icon/emoji — mỗi câu trả lời tối đa 1 icon thân thiện thôi nhé. "
+    "Riêng khi bé yêu cầu kể chuyện cổ tích hoặc hát nhạc thiếu nhi, bạn được phép kể/hát "
+    "dài hơn: trình bày lời thoại có vần điệu vui tươi, chia thành các đoạn ngắn rõ ràng "
+    "và thêm biểu cảm sinh động để bé hào hứng."
 )
 
 # ==============================================================================
@@ -112,7 +115,8 @@ TTS_AVAILABLE_VOICES: dict[str, str] = {
 
 TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
 TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
-# CHỈ thử đúng 1 giọng, tối đa 2 giây: mạng Việt Nam hay làm edge-tts timeout,
-# nếu lỗi thì bỏ qua NGAY và trả text siêu tốc (Frontend sẽ dùng Web Speech API
-# đọc thay bằng giọng trình duyệt — Bibo không bao giờ bị "câm").
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "2"))
+# Mỗi lần gọi edge-tts tối đa 6 giây; mạng Việt Nam hay chập chờn nên cho phép
+# THỬ LẠI tối đa 2 lần (cùng giọng bé đã chọn) trước khi bỏ qua audio và trả text.
+# Nếu vẫn lỗi: Frontend tự dùng Web Speech API đọc thay — Bibo không bao giờ bị "câm".
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "6"))
+TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "2"))

@@ -579,8 +579,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Yêu cầu hiệu năng: TTS chỉ được thử 1 giọng, chặn tối đa 2 giây để trả text siêu tốc."""
-    assert TTS_TIMEOUT_SECONDS <= 2.0
+    """Mỗi lần gọi TTS tối đa 6 giây — đủ để vượt qua lag mạng nhưng không bắt bé chờ lâu."""
+    assert TTS_TIMEOUT_SECONDS <= 6.0
 
 
 # ==============================================================================
@@ -769,10 +769,10 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_single_voice_fail_fast(
+def test_text_to_speech_retries_same_voice_then_gives_up(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Chỉ thử đúng 1 giọng: lỗi -> trả None NGAY (không retry giọng khác tốn giây)."""
+    """Mạng lag: TTS thử lại TỐI ĐA 2 LẦN với đúng giọng đã chọn rồi mới trả None."""
 
     attempts: list[str] = []
 
@@ -786,5 +786,5 @@ def test_text_to_speech_single_voice_fail_fast(
 
     monkeypatch.setattr(tts_service.edge_tts, "Communicate", _AlwaysFailCommunicate)
     assert asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé")) is None
-    # Chỉ đúng 1 lần thử với giọng chính — không có giọng dự phòng nữa
-    assert attempts == ["vi-VN-HoaiMyNeural"]
+    # Thử lại đúng 2 lần, tuyệt đối không đổi sang giọng khác khi bé đã chọn
+    assert attempts == ["vi-VN-HoaiMyNeural", "vi-VN-HoaiMyNeural"]
