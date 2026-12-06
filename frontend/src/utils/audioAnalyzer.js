@@ -57,6 +57,35 @@ export function stopVoice() {
 }
 
 /**
+ * Chuẩn hóa văn bản trước khi đọc bằng giọng trình duyệt:
+ * - Gập chữ kiểu trang trí Unicode (Mathematical Alphanumeric Symbols như
+ *   𝓒𝓗Ú𝓝𝓖, 𝐁𝐢𝐛𝐨 hoặc fullwidth ＢＩＢＯ) về chữ cái thông thường.
+ * - Loại bỏ toàn bộ emoji/icon để giọng đọc không thốt tên icon ngớ ngẩn.
+ */
+export function normalizeForSpeech(text) {
+  if (!text) return "";
+  let normalized = "";
+  for (const char of text) {
+    const codePoint = char.codePointAt(0);
+    if (codePoint >= 0x1d400 && codePoint <= 0x1d7ff) {
+      // Chữ kiểu toán học: NFKC gập về đúng chữ cái/số gốc
+      normalized += char.normalize("NFKC");
+    } else if (codePoint >= 0xff01 && codePoint <= 0xff5e) {
+      // Ký tự fullwidth -> ASCII thường
+      normalized += String.fromCharCode(codePoint - 0xfee0);
+    } else {
+      normalized += char;
+    }
+  }
+  // Bỏ emoji/icon (🎉, 🎂, 🐥...) khỏi chuỗi đọc
+  normalized = normalized.replace(
+    /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{2728}\u{203C}\u{2049}\u{FE0F}]/gu,
+    " ",
+  );
+  return normalized.replace(/\s+/g, " ").trim();
+}
+
+/**
  * CỨU CÁNH KHI edge-tts THẤT BẠI: đọc câu trả lời bằng Web Speech API của
  * chính trình duyệt (không cần mạng tới Microsoft), đảm bảo Bibo luôn "có tiếng".
  *
@@ -68,8 +97,10 @@ export function stopVoice() {
  */
 export function speakBrowserVoice(text) {
   if (!("speechSynthesis" in window) || !text) return null;
+  const cleanText = normalizeForSpeech(text); // Lọc chữ kiểu & emoji trước khi đọc
+  if (!cleanText) return null;
   window.speechSynthesis.cancel(); // Dừng mọi câu đang đọc dở
-  const utterance = new SpeechSynthesisUtterance(text);
+  const utterance = new SpeechSynthesisUtterance(cleanText);
   utterance.lang = "vi-VN"; // Giọng tiếng Việt của trình duyệt
   utterance.rate = 1.0;
   utterance.pitch = 1.15; // Hơi cao một chút cho giọng trẻ trung, dễ thương

@@ -67,9 +67,33 @@ def _is_emoji(char: str) -> bool:
     )
 
 
+def _normalize_stylized_unicode(text: str) -> str:
+    """Đưa chữ kiểu trang trí về chữ cái thường để TTS đọc đúng.
+
+    Gemini đôi khi "trang trí" câu trả lời bằng ký tự Unicode kiểu cách
+    (khối Mathematical Alphanumeric Symbols: 𝓒𝓗Ú𝓝𝓖, 𝐁𝐢𝐛𝐨...) hoặc chữ
+    fullwidth (ＢＩＢＯ) — TTS sẽ đọc loạn xạ. Hàm này gập tất cả về ASCII/
+    chữ cái tiếng Việt thông thường.
+    """
+    normalized_chars: list[str] = []
+    for char in text:
+        code_point = ord(char)
+        if 0x1D400 <= code_point <= 0x1D7FF:
+            # Mathematical Alphanumeric Symbols: NFKC gập về đúng chữ cái/số gốc
+            normalized_chars.append(unicodedata.normalize("NFKC", char))
+        elif 0xFF01 <= code_point <= 0xFF5E:
+            # Ký tự fullwidth (ＡＢＣ...) -> ASCII thường
+            normalized_chars.append(chr(code_point - 0xFEE0))
+        else:
+            normalized_chars.append(char)
+    return "".join(normalized_chars)
+
+
 def clean_text_for_speech(text: str) -> str:
-    """Làm sạch văn bản Markdown/LaTeX/emoji để edge-tts đọc tự nhiên cho trẻ em."""
+    """Làm sạch văn bản Markdown/LaTeX/emoji/chữ kiểu để TTS đọc tự nhiên cho trẻ em."""
     cleaned = text
+    # Gập chữ kiểu trang trí Unicode về chữ thường trước mọi bước khác
+    cleaned = _normalize_stylized_unicode(cleaned)
     # Gỡ liên kết Markdown, giữ lại chữ
     cleaned = _MARKDOWN_LINK_RE.sub(r"\1", cleaned)
     # Gỡ khối LaTeX, giữ lại nội dung bên trong
@@ -112,11 +136,13 @@ async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]
     return f"data:audio/mp3;base64,{encoded}"
 
 
-async def text_to_speech_base64(text: str) -> Optional[str]:
+async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:
     """Chuyển câu trả lời của Bibo thành audio Base64 Data URL (hoặc None nếu thất bại).
 
     Args:
         text: Câu trả lời dạng chữ (có thể chứa Markdown/emoji) từ Gemini.
+        voice: Mã giọng edge-tts bé chọn trên giao diện (ví dụ vi-VN-NamMinhNeural).
+            None -> dùng giọng mặc định TTS_VOICE.
 
     Returns:
         Chuỗi "data:audio/mp3;base64,..." nếu thành công, ngược lại trả về None
@@ -126,21 +152,23 @@ async def text_to_speech_base64(text: str) -> Optional[str]:
     if not speech_text:
         return None
 
+    chosen_voice = (voice or TTS_VOICE).strip() or TTS_VOICE
+
     # CHỈ THỬ ĐÚNG 1 GIỌNG với timeout ngắn (mặc định 2s). Mạng Việt Nam hay làm
     # edge-tts bị timeout nên không retry nhiều giọng (tốn 8s vô ích) — lỗi thì
     # bỏ qua NGAY để trả text siêu tốc; Frontend sẽ dùng Web Speech API đọc thay.
     try:
         return await asyncio.wait_for(
-            _synthesize_to_data_url(speech_text, TTS_VOICE),
+            _synthesize_to_data_url(speech_text, chosen_voice),
             timeout=TTS_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError:
         logger.warning(
             "TTS giọng %s quá thời gian chờ (%.1fs) — bỏ qua audio, trả text ngay.",
-            TTS_VOICE,
+            chosen_voice,
             TTS_TIMEOUT_SECONDS,
         )
     except Exception as exc:
-        logger.warning("TTS giọng %s thất bại: %s — bỏ qua audio.", TTS_VOICE, exc)
+        logger.warning("TTS giọng %s thất bại: %s — bỏ qua audio.", chosen_voice, exc)
 
     return None

@@ -14,13 +14,15 @@ const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replac
  * Gửi tin nhắn tiếng Việt của bé lên Backend và nhận câu trả lời + giọng nói.
  * @param {string} message - Tin nhắn của bé (từ gõ phím hoặc giọng nói STT).
  * @param {string} sessionId - Mã phiên để Bibo nhớ ngữ cảnh hội thoại.
+ * @param {string} voice - Giọng đọc bé chọn: "vi-VN-HoaiMyNeural" (Chị Bibo)
+ *   hoặc "vi-VN-NamMinhNeural" (Anh Bibo).
  * @returns {Promise<{reply: string, audio_base64: string|null, session_id: string, blocked: boolean, tools_used: string[]}>}
  */
-export async function chatWithBibo(message, sessionId) {
+export async function chatWithBibo(message, sessionId, voice) {
   const response = await fetch(`${API_URL}/chat`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message, session_id: sessionId }),
+    body: JSON.stringify({ message, session_id: sessionId, voice }),
   });
 
   if (!response.ok) {

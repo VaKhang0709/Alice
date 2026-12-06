@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
 
-from config import MAX_MESSAGE_LENGTH
+from config import MAX_MESSAGE_LENGTH, TTS_AVAILABLE_VOICES, TTS_VOICE
 from gemini_service import BiboAssistantService, BiboServiceError
 from tts_service import text_to_speech_base64
 
@@ -101,6 +101,14 @@ class ChatRequest(BaseModel):
         description=(
             "Mã phiên trò chuyện (tùy chọn). Gửi lại session_id nhận được từ lượt trước "
             "để Bibo nhớ ngữ cảnh cuộc hội thoại."
+        ),
+    )
+    voice: Optional[str] = Field(
+        default=None,
+        max_length=64,
+        description=(
+            "Giọng đọc TTS bé chọn trên giao diện: 'vi-VN-HoaiMyNeural' (Chị Bibo) "
+            "hoặc 'vi-VN-NamMinhNeural' (Anh Bibo). Bỏ trống -> giọng mặc định."
         ),
     )
 
@@ -210,11 +218,12 @@ async def chat_with_bibo(
     # Thời gian Gemini xử lý (bao gồm cả thời gian chạy các công cụ Function Calling)
     gemini_seconds = time.perf_counter() - request_start
 
-    # Tổng hợp giọng nói cho câu trả lời (edge-tts, giọng vi-VN-HoaiMyNeural).
+    # Tổng hợp giọng nói cho câu trả lời (edge-tts, theo giọng bé chọn trên giao diện).
     # Chỉ thử 1 giọng, tối đa TTS_TIMEOUT_SECONDS (mặc định 2s): lỗi thì trả về
     # None ngay và API vẫn trả text siêu tốc — Frontend sẽ dùng Web Speech API đọc thay.
+    tts_voice = payload.voice if payload.voice in TTS_AVAILABLE_VOICES else TTS_VOICE
     tts_start = time.perf_counter()
-    audio_base64 = await text_to_speech_base64(result.reply)
+    audio_base64 = await text_to_speech_base64(result.reply, voice=tts_voice)
     tts_seconds = time.perf_counter() - tts_start
 
     total_seconds = time.perf_counter() - request_start

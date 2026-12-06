@@ -5,7 +5,7 @@ Bộ kiểm thử tự động cho Backend trợ lý ảo AI tiếng Việt Bibo
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import MagicMock, patch
 
 import httpx
@@ -27,6 +27,7 @@ from tools import (
     BIBO_TOOLS,
     calculate_math,
     get_current_time,
+    get_current_weather,
     search_vietnamese_wikipedia,
 )
 
@@ -168,6 +169,99 @@ def test_search_vietnamese_wikipedia_no_results_and_timeout() -> None:
 
     with patch("tools.httpx.Client", return_value=timeout_cm):
         timed_out = search_vietnamese_wikipedia("Khủng long")
+    assert "hơi chậm" in timed_out
+
+
+# ==============================================================================
+# 4b. KIỂM TRA TOOL 4: THỜI TIẾT (OPEN-METEO)
+# ==============================================================================
+def test_get_current_weather_known_city_success() -> None:
+    """Thành phố có sẵn tọa độ (Hà Nội) chỉ cần 1 cuộc gọi forecast."""
+    forecast_response = MagicMock()
+    forecast_response.raise_for_status.return_value = None
+    forecast_response.json.return_value = {
+        "current": {
+            "temperature_2m": 19.5,
+            "weather_code": 3,
+            "relative_humidity_2m": 80,
+            "wind_speed_10m": 12.4,
+        }
+    }
+
+    mock_client = MagicMock()
+    mock_client.get.return_value = forecast_response
+    mock_cm = MagicMock()
+    mock_cm.__enter__.return_value = mock_client
+    mock_cm.__exit__.return_value = False
+
+    with patch("tools.httpx.Client", return_value=mock_cm):
+        result = get_current_weather("Thành phố Hà Nội")
+
+    assert "Hà Nội" in result
+    assert "20 độ C" in result or "19" in result  # nhiệt độ được làm tròn
+    assert "nhiều mây" in result
+    assert "áo ấm" in result or "nhé" in result  # kèm lời khuyên đáng yêu
+    # Không gọi geocoding vì Hà Nội đã có sẵn tọa độ
+    assert mock_client.get.call_count == 1
+
+
+def test_get_current_weather_hot_city_advice_and_geocoding() -> None:
+    """Địa danh lạ phải đi qua geocoding; trời nắng nóng có lời khuyên uống nước."""
+    geo_response = MagicMock()
+    geo_response.raise_for_status.return_value = None
+    geo_response.json.return_value = {
+        "results": [{"latitude": 12.24, "longitude": 109.19, "name": "Nha Trang"}]
+    }
+
+    forecast_response = MagicMock()
+    forecast_response.raise_for_status.return_value = None
+    forecast_response.json.return_value = {
+        "current": {
+            "temperature_2m": 35.0,
+            "weather_code": 0,
+            "relative_humidity_2m": 55,
+            "wind_speed_10m": 9.0,
+        }
+    }
+
+    mock_client = MagicMock()
+    mock_client.get.side_effect = [geo_response, forecast_response]
+    mock_cm = MagicMock()
+    mock_cm.__enter__.return_value = mock_client
+    mock_cm.__exit__.return_value = False
+
+    with patch("tools.httpx.Client", return_value=mock_cm):
+        result = get_current_weather("nha trang xyz")
+
+    assert "Nha Trang" in result
+    assert "nắng" in result
+    assert "uống" in result and "nước" in result  # lời khuyên chống nóng
+    assert mock_client.get.call_count == 2
+
+
+def test_get_current_weather_unknown_location_and_timeout() -> None:
+    geo_empty = MagicMock()
+    geo_empty.raise_for_status.return_value = None
+    geo_empty.json.return_value = {"results": []}
+
+    mock_client = MagicMock()
+    mock_client.get.return_value = geo_empty
+    mock_cm = MagicMock()
+    mock_cm.__enter__.return_value = mock_client
+    mock_cm.__exit__.return_value = False
+
+    with patch("tools.httpx.Client", return_value=mock_cm):
+        not_found = get_current_weather("Hành Tinh Xa Xôi XYZ")
+    assert "chưa tìm thấy" in not_found
+
+    timeout_client = MagicMock()
+    timeout_client.get.side_effect = httpx.TimeoutException("timeout")
+    timeout_cm = MagicMock()
+    timeout_cm.__enter__.return_value = timeout_client
+    timeout_cm.__exit__.return_value = False
+
+    with patch("tools.httpx.Client", return_value=timeout_cm):
+        timed_out = get_current_weather("Đà Nẵng")
     assert "hơi chậm" in timed_out
 
 
@@ -500,7 +594,7 @@ import tts_service
 @pytest.fixture(autouse=True)
 def _stub_tts_for_endpoint_tests(monkeypatch: pytest.MonkeyPatch):
     """Chặn mọi cuộc gọi TTS thật trong test endpoint (edge-tts cần mạng ngoài)."""
-    async def _fake_tts(text: str):
+    async def _fake_tts(text: str, voice: Optional[str] = None):
         return None
 
     monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
@@ -544,6 +638,21 @@ class _BrokenCommunicate:
         yield  # đảm bảo đây là async generator
 
 
+def test_clean_text_normalizes_stylized_unicode() -> None:
+    """Chữ kiểu trang trí (𝓒𝓗Ú𝓝𝓖 𝓜Ừ𝓝𝓖) phải gập về chữ thường trước khi đọc."""
+    stylized = "𝓒𝓗Ú𝓝𝓖 𝓜Ừ𝓝𝓖 𝐁𝐢𝐛𝐨 ＳＩＮＨ ＮＨẬＴ"
+    cleaned = tts_service.clean_text_for_speech(stylized)
+    # Không còn ký tự nằm trong khối Mathematical Alphanumeric Symbols / fullwidth
+    for char in cleaned:
+        code_point = ord(char)
+        assert not (0x1D400 <= code_point <= 0x1D7FF), f"Còn sót ký tự kiểu: {char!r}"
+        assert not (0xFF01 <= code_point <= 0xFF5E), f"Còn sót ký tự fullwidth: {char!r}"
+    # Nội dung vẫn giữ nguyên ý nghĩa sau khi gập
+    assert "CH" in cleaned.upper()
+    assert "BIBO" in cleaned.upper()
+    assert "SINH" in cleaned.upper()
+
+
 def test_text_to_speech_base64_success(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
     result = asyncio.run(tts_service.text_to_speech_base64("Chào bé! **Hôm nay** học toán nhé 🎈"))
@@ -571,7 +680,7 @@ def test_chat_endpoint_returns_audio_base64(monkeypatch: pytest.MonkeyPatch) -> 
     """Endpoint /chat phải kèm audio_base64 (Data URL) trong response khi TTS thành công."""
     fake_audio_url = "data:audio/mp3;base64,RkFLRU1QMw=="
 
-    async def _fake_tts(text: str) -> str:
+    async def _fake_tts(text: str, voice: Optional[str] = None) -> str:
         return fake_audio_url
 
     monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
@@ -613,6 +722,51 @@ def test_cors_allows_vite_and_cra_dev_servers() -> None:
             )
             assert resp.status_code == 200
             assert resp.headers["access-control-allow-origin"] == origin
+
+
+def test_chat_endpoint_passes_selected_voice_to_tts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Giọng bé chọn trên giao diện phải được truyền xuống edge-tts."""
+    captured: dict[str, Any] = {}
+
+    async def _fake_tts(text: str, voice: Optional[str] = None) -> None:
+        captured["voice"] = voice
+        return None
+
+    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+
+    simple_response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Chào bé nhé!")],
+                ),
+                finish_reason=types.FinishReason.STOP,
+            )
+        ]
+    )
+    service, _ = _make_mock_service([simple_response, simple_response, simple_response])
+    app.dependency_overrides[get_bibo_service] = lambda: service
+    try:
+        with TestClient(app) as client:
+            # 1. Bé chọn giọng Anh Bibo -> TTS nhận đúng giọng đó
+            client.post(
+                "/chat",
+                json={"message": "Kể chuyện đi", "voice": "vi-VN-NamMinhNeural"},
+            )
+            assert captured["voice"] == "vi-VN-NamMinhNeural"
+
+            # 2. Không gửi voice -> dùng giọng mặc định Chị Bibo
+            client.post("/chat", json={"message": "Chào Bibo"})
+            assert captured["voice"] == "vi-VN-HoaiMyNeural"
+
+            # 3. Giọng không hợp lệ -> an toàn rơi về giọng mặc định
+            client.post("/chat", json={"message": "Hi", "voice": "en-US-HackerVoice"})
+            assert captured["voice"] == "vi-VN-HoaiMyNeural"
+    finally:
+        app.dependency_overrides.clear()
 
 
 def test_text_to_speech_single_voice_fail_fast(

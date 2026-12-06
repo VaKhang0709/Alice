@@ -10,13 +10,14 @@ from __future__ import annotations
 import ast
 import math
 import operator
+import unicodedata
 from datetime import datetime
-from typing import Callable
+from typing import Callable, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 
-from config import DEFAULT_TIMEZONE, WIKIPEDIA_TIMEOUT_SECONDS
+from config import DEFAULT_TIMEZONE, WEATHER_TIMEOUT_SECONDS, WIKIPEDIA_TIMEOUT_SECONDS
 
 # ==============================================================================
 # CÁC HẰNG SỐ PHỤC VỤ TÍNH TOÁN AN TOÀN (KHÔNG DÙNG eval() TRỰC TIẾP)
@@ -357,9 +358,182 @@ def search_vietnamese_wikipedia(query: str, sentences: int = 3) -> str:
         return "Đã xảy ra lỗi nhỏ khi tra cứu Wikipedia tiếng Việt."
 
 
+# ==============================================================================
+# TOOL 4: TRA CỨU THỜI TIẾT (OPEN-METEO — MIỄN PHÍ, KHÔNG CẦN API KEY)
+# ==============================================================================
+_OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+_OPEN_METEO_GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+# Tọa độ sẵn có của các thành phố lớn ở Việt Nam: tên (đã bỏ dấu, viết thường)
+# -> (vĩ độ, kinh độ, tên hiển thị đẹp)
+_VIETNAM_CITY_COORDS: dict[str, tuple[float, float, str]] = {
+    "ha noi": (21.03, 105.85, "Hà Nội"),
+    "ho chi minh": (10.82, 106.63, "TP. Hồ Chí Minh"),
+    "sai gon": (10.82, 106.63, "TP. Hồ Chí Minh"),
+    "da nang": (16.05, 108.21, "Đà Nẵng"),
+    "can tho": (10.03, 105.79, "Cần Thơ"),
+    "hai phong": (20.86, 106.68, "Hải Phòng"),
+    "hue": (16.46, 107.60, "Huế"),
+    "nha trang": (12.24, 109.19, "Nha Trang"),
+    "da lat": (11.94, 108.44, "Đà Lạt"),
+    "vinh": (18.67, 105.69, "Vinh"),
+    "quy nhon": (13.78, 109.22, "Quy Nhơn"),
+    "vung tau": (10.35, 107.08, "Vũng Tàu"),
+}
+
+# Mã thời tiết WMO của Open-Meteo -> mô tả tiếng Việt dễ hiểu cho trẻ em
+_WMO_VIETNAMESE: dict[int, str] = {
+    0: "trời quang, nắng đẹp",
+    1: "trời nắng nhẹ",
+    2: "nắng và mây xen kẽ",
+    3: "trời nhiều mây, hơi u ám",
+    45: "có sương mù",
+    48: "có sương mù lạnh",
+    51: "mưa phùn nhẹ",
+    53: "mưa phùn",
+    55: "mưa phùn dày đặc",
+    61: "mưa nhỏ",
+    63: "mưa vừa",
+    65: "mưa to",
+    66: "mưa lạnh",
+    67: "mưa lạnh rất to",
+    71: "tuyết rơi nhẹ",
+    73: "tuyết rơi vừa",
+    75: "tuyết rơi dày",
+    77: "hạt tuyết",
+    80: "mưa rào nhẹ",
+    81: "mưa rào",
+    82: "mưa rào rất to",
+    85: "tuyết rào nhẹ",
+    86: "tuyết rào dày",
+    95: "dông bão có sấm sét",
+    96: "dông bão kèm mưa đá",
+    99: "dông bão lớn kèm mưa đá",
+}
+
+
+def _strip_accents(text: str) -> str:
+    """Bỏ dấu tiếng Việt để so khớp tên thành phố linh hoạt (Hà Nội ~ ha noi)."""
+    decomposed = unicodedata.normalize("NFD", text)
+    without_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    # Chữ đ/Đ là trường hợp đặc biệt không nằm trong nhóm dấu Mn
+    return without_marks.replace("đ", "d").replace("Đ", "D")
+
+
+def _weather_advice(temperature: float, weather_code: int) -> str:
+    """Lời khuyên đáng yêu cho trẻ em dựa trên nhiệt độ và mã thời tiết."""
+    if weather_code >= 95:
+        return "Trời đang dông bão, bé ở yên trong nhà với ba mẹ nhé!"
+    if 51 <= weather_code <= 86:
+        return "Trời đang mưa, bé nhớ mang ô và mặc áo mưa khi ra ngoài nhé!"
+    if weather_code in (45, 48):
+        return "Ngoài trời có sương mù, bé đi chơi nhớ đi chậm và cẩn thận nhé!"
+    if temperature >= 33:
+        return "Trời nóng lắm, bé nhớ uống thật nhiều nước và đội mũ khi ra nắng nhé!"
+    if temperature <= 18:
+        return "Trời hơi lạnh, bé nhớ mặc áo ấm thật kỹ trước khi ra ngoài nhé!"
+    if weather_code in (0, 1, 2):
+        return "Trời đẹp lắm, bé có thể ra ngoài chơi và vận động thoải mái nhé!"
+    return "Bé nhớ ăn uống đầy đủ và chơi đùa an toàn nhé!"
+
+
+def get_current_weather(location: str = "Hà Nội") -> str:
+    """Lấy thời tiết hiện tại (nhiệt độ, nắng/mưa/nhiều mây) tại một địa danh.
+
+    Sử dụng công cụ này khi bé hỏi thời tiết hôm nay, trời nắng hay mưa,
+    nhiệt độ nóng lạnh ở một thành phố hoặc địa danh nào đó.
+
+    Args:
+        location: Tên địa danh cần xem thời tiết, ví dụ 'Hà Nội', 'TP.HCM',
+            'Đà Nẵng'. Mặc định là 'Hà Nội' nếu bé không nói rõ.
+
+    Returns:
+        Chuỗi tiếng Việt mô tả thời tiết hiện tại kèm lời khuyên thân thiện,
+        hoặc thông báo lỗi nhẹ nhàng khi không tra cứu được.
+    """
+    raw_location = (location or "").strip() or "Hà Nội"
+    lookup_key = _strip_accents(raw_location).lower()
+    lookup_key = " ".join(lookup_key.split())  # gom khoảng trắng thừa
+
+    # Gỡ các tiền tố hay gặp để khớp tên thành phố dễ hơn ("thành phố Hà Nội" -> "ha noi")
+    for prefix in ("thanh pho ", "tinh ", "tp. ", "tp "):
+        if lookup_key.startswith(prefix):
+            lookup_key = lookup_key[len(prefix):].strip()
+            break
+
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    display_name: str = raw_location
+
+    known_city = _VIETNAM_CITY_COORDS.get(lookup_key)
+    if known_city is not None:
+        latitude, longitude, display_name = known_city
+
+    try:
+        with httpx.Client(
+            headers=_WIKIPEDIA_HEADERS,
+            timeout=WEATHER_TIMEOUT_SECONDS,
+            follow_redirects=True,
+        ) as client:
+            # Nếu địa danh không có trong danh sách sẵn -> hỏi geocoding của Open-Meteo
+            if latitude is None:
+                geo_resp = client.get(
+                    _OPEN_METEO_GEOCODING_URL,
+                    params={"name": raw_location, "count": 1, "language": "vi", "format": "json"},
+                )
+                geo_resp.raise_for_status()
+                geo_results = geo_resp.json().get("results") or []
+                if not geo_results:
+                    known_list = ", ".join(
+                        sorted({label for _, _, label in _VIETNAM_CITY_COORDS.values()})
+                    )
+                    return (
+                        f"Bibo chưa tìm thấy địa danh '{raw_location}'. "
+                        f"Bé thử hỏi một thành phố lớn hơn nhé, ví dụ: {known_list}."
+                    )
+                first = geo_results[0]
+                latitude = float(first["latitude"])
+                longitude = float(first["longitude"])
+                display_name = first.get("name", raw_location)
+
+            # Gọi API dự báo thời tiết Open-Meteo (miễn phí, không cần API key)
+            weather_resp = client.get(
+                _OPEN_METEO_FORECAST_URL,
+                params={
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
+                    "timezone": "auto",
+                },
+            )
+            weather_resp.raise_for_status()
+            current = weather_resp.json().get("current") or {}
+
+        temperature = float(current.get("temperature_2m"))
+        weather_code = int(current.get("weather_code", 0))
+        humidity = int(current.get("relative_humidity_2m", 0))
+        wind_speed = float(current.get("wind_speed_10m", 0.0))
+
+        description = _WMO_VIETNAMESE.get(weather_code, "thời tiết đang thay đổi")
+        advice = _weather_advice(temperature, weather_code)
+
+        return (
+            f"Thời tiết tại {display_name} lúc này: {description}, "
+            f"nhiệt độ khoảng {temperature:.0f} độ C, độ ẩm {humidity}%, "
+            f"gió {wind_speed:.0f} km/h. {advice}"
+        )
+    except httpx.TimeoutException:
+        return "Kết nối tới trạm thời tiết đang hơi chậm, bé thử hỏi lại sau nhé."
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return "Hiện chưa thể xem thời tiết được, bé thử hỏi lại sau một chút nhé."
+    except Exception:
+        return "Đã xảy ra lỗi nhỏ khi xem thời tiết, bé hỏi lại giúp Bibo nhé."
+
+
 # Danh sách tất cả các công cụ (Function Calling) cấp cho Gemini
 BIBO_TOOLS = [
     calculate_math,
     get_current_time,
     search_vietnamese_wikipedia,
+    get_current_weather,
 ]

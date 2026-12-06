@@ -7,10 +7,12 @@ Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`googl
 1. **Endpoint `POST /chat`**: Nhận văn bản tiếng Việt (kèm `session_id` tùy chọn để giữ ngữ cảnh hội thoại nhiều lượt) và trả về câu trả lời thân thiện từ Bibo.
 2. **Bảo vệ trẻ em nhiều lớp (`BLOCK_MEDIUM_AND_ABOVE`)**: Cấu hình `safety_settings` ở ngưỡng cân bằng trên cả 4 danh mục an toàn (`HARASSMENT`, `HATE_SPEECH`, `SEXUALLY_EXPLICIT`, `DANGEROUS_CONTENT`) — vẫn chặn nội dung độc hại nhưng không chặn nhầm câu hỏi học tập/toán học — kèm phản hồi dự phòng nhẹ nhàng khi nội dung bị chặn.
 3. **Tính cách giáo dục (`system_instruction`)**: Định hình trợ lý ảo **Bibo** trả lời ngắn gọn, dễ hiểu, vui vẻ, tuyệt đối tránh chủ đề người lớn, bạo lực, chính trị và khéo léo hướng bé sang học tập.
-4. **Function Calling (Tools) tự động** với 3 hàm:
+4. **Function Calling (Tools) tự động** với 4 hàm:
    - `calculate_math`: Tính toán biểu thức toán học an toàn bằng cây cú pháp AST (không dùng `eval()`).
    - `get_current_time`: Lấy thứ, ngày/tháng/năm và giờ hiện tại theo giờ Việt Nam (`Asia/Ho_Chi_Minh`) hoặc múi giờ khác.
    - `search_vietnamese_wikipedia`: Tra cứu và tóm tắt kiến thức từ Wikipedia tiếng Việt (`vi.wikipedia.org`).
+   - `get_current_weather`: Xem thời tiết hiện tại (Open-Meteo, miễn phí không cần API key) kèm lời khuyên đáng yêu cho bé.
+5. **Giao diện split-screen hiện đại**: cột trái avatar 3D cố định luôn trước mắt bé, cột phải chat cuộn tự do; bé có thể chọn giọng **Chị Bibo** (HoaiMy) hoặc **Anh Bibo** (NamMinh) ngay trên thanh tiêu đề; Bibo nhảy mừng xoay 360 độ khi câu trả lời có lời chúc mừng/khen ngợi.
 5. **Giọng nói Text-to-Speech (`edge-tts`)**: Câu trả lời của Bibo được chuyển thành giọng nữ tiếng Việt `vi-VN-HoaiMyNeural` (MP3) và trả về dạng Base64 Data URL trong trường `audio_base64` — Frontend phát trực tiếp bằng HTML5 Audio, không cần lưu file trên server.
 6. **Giao diện Web cho bé (`frontend/`)**: React + Vite + Tailwind CSS với micro nhận diện giọng nói tiếng Việt (STT), hiệu ứng sóng âm khi lắng nghe, tự động phát giọng Bibo và bong bóng chat vui nhộn.
 7. **Nhân vật gà con Bibo 3D (`three` + `@react-three/fiber`)**: Bibo hiện diện giữa màn hình với **lip-sync thời gian thực** — mỏ nhép theo biên độ giọng nói (Web Audio `AnalyserNode`), chớp mắt ngẫu nhiên, lơ lửng khi rảnh, nghiêng người khi lắng nghe, đảo mắt khi suy nghĩ. OrbitControls được khóa góc quay an toàn cho bé.
@@ -21,7 +23,7 @@ Dự án full-stack gồm **Backend Python + FastAPI + Google Gemini API (`googl
 .
 ├── main.py              # Khởi tạo FastAPI và các endpoint (/, /health, /chat)
 ├── config.py            # Biến môi trường, system_instruction, safety_settings, TTS
-├── tools.py             # 3 hàm Function Calling (toán học, thời gian, Wikipedia)
+├── tools.py             # 4 hàm Function Calling (toán học, thời gian, Wikipedia, thời tiết)
 ├── gemini_service.py    # Kết nối Google Gemini API, quản lý session & bộ lọc an toàn
 ├── tts_service.py       # Text-to-Speech edge-tts -> MP3 -> Base64 Data URL
 ├── requirements.txt     # Danh sách thư viện Python cần cài đặt

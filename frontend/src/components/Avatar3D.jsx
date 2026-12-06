@@ -12,7 +12,7 @@
 import { Component, Suspense, useMemo, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
-import { Box3, MathUtils, Vector3 } from "three";
+import { Box3, MathUtils, SRGBColorSpace, Vector3 } from "three";
 import { getMouthLevel } from "../utils/audioAnalyzer";
 
 const MODEL_URL = "/models/little_chick.glb";
@@ -26,11 +26,39 @@ const MODEL_URL = "/models/little_chick.glb";
  */
 function useProceduralMotion(bodyRef, status) {
   const voiceLevelRef = useRef(0); // Biên độ giọng nói đã làm mượt
+  const celebrateStartRef = useRef(null); // Mốc bắt đầu điệu nhảy ăn mừng
 
   useFrame((state, delta) => {
     const t = state.clock.elapsedTime;
     const body = bodyRef.current;
     if (!body) return;
+
+    // ---------- HIỆU ỨNG THỞ: Scale Y phồng nhẹ, X/Z thu nhẹ (nhịp chậm) ----------
+    const breathe = Math.sin(t * 2.2);
+    let scaleY = 1 + breathe * 0.015;
+    let scaleXZ = 1 - breathe * 0.01;
+
+    // ---------- CELEBRATE (vui vẻ): xoay trọn 360 độ + nhảy vút lên rồi đáp xuống ----------
+    if (status === "celebrate") {
+      if (celebrateStartRef.current === null) celebrateStartRef.current = t;
+      const progress = Math.min(1, (t - celebrateStartRef.current) / 1.6);
+      const hop = Math.sin(progress * Math.PI); // đường cong lên-xuống mượt
+
+      body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
+      body.rotation.z = MathUtils.damp(body.rotation.z, 0, 8, delta);
+      body.rotation.y = progress * Math.PI * 2; // quay đúng 1 vòng 360 độ
+      body.position.y = Math.sin(t * 2) * 0.05 - 0.05 + hop * 0.85; // nhảy vút lên cao
+
+      scaleY += hop * 0.06; // hơi duỗi dọc khi bật lên
+      scaleXZ -= hop * 0.04;
+      body.scale.set(scaleXZ, scaleY, scaleXZ);
+      return;
+    }
+    if (celebrateStartRef.current !== null) {
+      // Vừa nhảy xong: gập góc xoay về [-π, π] để chuyển cảnh mượt, không bị quay ngược
+      celebrateStartRef.current = null;
+      body.rotation.y = Math.atan2(Math.sin(body.rotation.y), Math.cos(body.rotation.y));
+    }
 
     // ---------- IDLE: bập bênh lơ lửng nhẹ nhàng + hơi nghiêng lắc lư ----------
     const floatY = Math.sin(t * 2) * 0.05; // Lơ lửng theo nhịp sin
@@ -58,11 +86,6 @@ function useProceduralMotion(bodyRef, status) {
     body.rotation.y = MathUtils.damp(body.rotation.y, targetRotY, 4, delta);
     body.rotation.z = MathUtils.damp(body.rotation.z, targetRotZ, 4, delta);
     body.position.y = MathUtils.damp(body.position.y, targetY - 0.05, 5, delta);
-
-    // ---------- HIỆU ỨNG THỞ: Scale Y phồng nhẹ, X/Z thu nhẹ (nhịp chậm) ----------
-    const breathe = Math.sin(t * 2.2);
-    let scaleY = 1 + breathe * 0.015;
-    let scaleXZ = 1 - breathe * 0.01;
 
     // ---------- SPEAKING: nhún nhảy + Squash & Stretch theo biên độ giọng nói ----------
     // (Lip-sync thay thế cho model không có rig: cả người nhép theo nhịp ríu rít)
@@ -105,6 +128,11 @@ function GlbBibo({ status }) {
           ? object3d.material
           : [object3d.material];
         materials.forEach((material) => {
+          // Texture (nếu có) phải ở không gian màu sRGB mới hiển thị đúng màu gốc
+          if (material.map) {
+            material.map.colorSpace = SRGBColorSpace;
+            material.map.needsUpdate = true;
+          }
           // Bắt three.js nạp lại shader với texture/màu gốc -> hết tình trạng xám xịt
           material.needsUpdate = true;
         });
@@ -379,13 +407,17 @@ export default function Avatar3D({ status = "idle" }) {
         dpr={[1, 1.75]}
         camera={{ position: [0, 0.35, 4.4], fov: 38 }}
         gl={{ antialias: true, alpha: true }}
+        // Bật không gian màu sRGB cho kết xuất -> giữ nguyên màu vàng óng gốc của model
+        onCreated={(state) => {
+          state.gl.outputColorSpace = SRGBColorSpace;
+        }}
         aria-label="Nhân vật Bibo 3D"
       >
-        {/* Soft Studio Lighting: sáng đầy đủ để model glb không bị xám */}
-        <ambientLight intensity={1.5} />
+        {/* Soft Studio Lighting: sáng đầy đủ, tông ấm để model glb không bị xám */}
+        <ambientLight intensity={1.5} color="#fff4e0" />
         <hemisphereLight args={["#bfe3ff", "#ffe8c9", 0.45]} />
-        <directionalLight position={[5, 5, 5]} intensity={1.2} />
-        <directionalLight position={[-3, 3, -3]} intensity={0.35} />
+        <directionalLight position={[5, 5, 5]} intensity={1.2} color="#fff1d6" />
+        <directionalLight position={[-3, 3, -3]} intensity={0.35} color="#ffe9d0" />
 
         {/* Ánh sáng môi trường "sunset": tạo phản chiếu tự nhiên, đầy màu sắc
             lên bề mặt model glb (chính là chìa khóa chữa lỗi model bị xám) */}

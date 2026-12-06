@@ -40,7 +40,9 @@ SYSTEM_INSTRUCTION: str = (
     "Hãy luôn trả lời bằng tiếng Việt thật ngắn gọn, dễ hiểu, vui vẻ, mang tính giáo dục. "
     "Tuyệt đối không trả lời các chủ đề người lớn, bạo lực, chính trị. "
     "Nếu trẻ hỏi những điều không phù hợp, hãy khéo léo từ chối và hướng trẻ sang chủ đề học tập. "
-    "Mỗi câu trả lời chỉ dài tối đa 2-3 câu thôi nhé."
+    "Mỗi câu trả lời chỉ dài tối đa 2-3 câu thôi nhé. "
+    "Tuyệt đối không dùng chữ kiểu trang trí (ký tự Unicode kiểu cách như 𝓒𝓗Ú𝓝𝓖) "
+    "và không lạm dụng icon/emoji — mỗi câu trả lời tối đa 1 icon thân thiện thôi nhé."
 )
 
 # ==============================================================================
@@ -91,6 +93,7 @@ MAX_MESSAGE_LENGTH: int = 1000       # Giới hạn độ dài tin nhắn đầu
 MAX_CHAT_SESSIONS: int = 500         # Số phiên hội thoại lưu tối đa trong bộ nhớ
 MAX_TOOL_CALL_ROUNDS: int = 5        # Giới hạn số vòng gọi công cụ tự động (AFC) mỗi lượt
 WIKIPEDIA_TIMEOUT_SECONDS: float = 8.0
+WEATHER_TIMEOUT_SECONDS: float = 8.0       # Timeout gọi API thời tiết Open-Meteo
 DEFAULT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 
 # ==============================================================================
@@ -98,6 +101,15 @@ DEFAULT_TIMEZONE: str = "Asia/Ho_Chi_Minh"
 # ==============================================================================
 # Giọng nữ tiếng Việt "vi-VN-HoaiMyNeural": ấm áp, phát âm rõ ràng, phù hợp trẻ em.
 TTS_VOICE: str = os.getenv("TTS_VOICE", "vi-VN-HoaiMyNeural").strip()
+
+# Các giọng đọc mà bé được phép chọn trên giao diện (khóa = mã giọng edge-tts):
+# - Chị Bibo: giọng nữ trong trẻo, vui vẻ, năng động
+# - Anh Bibo (Chú Kể Chuyện): giọng nam ấm áp, rất hợp kể chuyện cổ tích
+TTS_AVAILABLE_VOICES: dict[str, str] = {
+    "vi-VN-HoaiMyNeural": "Chị Bibo",
+    "vi-VN-NamMinhNeural": "Anh Bibo",
+}
+
 TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()        # Tốc độ đọc (ví dụ: +10%, -5%)
 TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
 # CHỈ thử đúng 1 giọng, tối đa 2 giây: mạng Việt Nam hay làm edge-tts timeout,

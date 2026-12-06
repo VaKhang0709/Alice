@@ -14,9 +14,10 @@ const TOOL_BADGES = {
   calculate_math: { icon: "🧮", label: "Bibo vừa tính toán" },
   get_current_time: { icon: "⏰", label: "Bibo vừa xem giờ" },
   search_vietnamese_wikipedia: { icon: "📚", label: "Bibo vừa tra Wikipedia" },
+  get_current_weather: { icon: "🌦️", label: "Bibo vừa xem thời tiết" },
 };
 
-export default function ChatBubble({ message, onReplayAudio }) {
+export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
   const isUser = message.role === "user";
 
   return (
@@ -66,11 +67,14 @@ export default function ChatBubble({ message, onReplayAudio }) {
             </div>
           )}
 
-          {/* Nút nghe lại giọng Bibo (nếu tin nhắn có audio) */}
-          {!isUser && message.audio && (
+          {/* Nút nghe lại giọng Bibo: có audio thì phát lại audio,
+              không có audio thì đọc lại bằng giọng trình duyệt */}
+          {!isUser && !message.isError && (message.audio || onReplayText) && (
             <button
               type="button"
-              onClick={() => onReplayAudio(message.audio)}
+              onClick={() =>
+                message.audio ? onReplayAudio(message.audio) : onReplayText(message.text)
+              }
               className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-sky-100 px-3 py-1 text-sm font-bold text-sky-700 transition-colors hover:bg-sky-200 active:scale-95"
               aria-label="Nghe lại giọng Bibo"
             >
