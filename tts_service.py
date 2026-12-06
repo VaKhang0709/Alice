@@ -18,12 +18,15 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import logging
 import re
 import unicodedata
 from typing import Optional
 
 import edge_tts
+from gtts import gTTS
+from pydub import AudioSegment
 
 from config import (
     TTS_MAX_ATTEMPTS,
@@ -34,6 +37,11 @@ from config import (
 )
 
 logger = logging.getLogger(__name__)
+
+# --- Hằng số cấu hình Fallback gTTS ---
+GTTS_MALE_PITCH_SHIFT = -4  # Giảm 4 semitones (quãng tư) để có giọng nam trầm ấm
+GTTS_TIMEOUT_SECONDS: float = 5.0  # Thời gian chờ tối đa cho gTTS
+MALE_VOICE_NAME = "vi-VN-NamMinhNeural"
 
 # Các ký tự định dạng Markdown thường gặp trong câu trả lời của Gemini
 _MARKDOWN_CHARS_RE = re.compile(r"[*_`#>~|]")
@@ -137,6 +145,66 @@ async def _synthesize_to_data_url(speech_text: str, voice: str) -> Optional[str]
     return f"data:audio/mp3;base64,{encoded}"
 
 
+async def _synthesize_gtts_to_data_url(speech_text: str, voice: str) -> Optional[str]:
+    """
+    TẠO AUDIO DỰ PHÒNG bằng Google Translate TTS (gTTS) khi edge-tts gặp sự cố.
+    
+    gTTS thường chậm nhưng cực kỳ ổn định. Vì gTTS chỉ có 1 giọng đọc mặc định (tương đối nữ),
+    nếu người dùng chọn 'Anh Bibo' (NamMinh), chúng ta cần dùng pydub để ép trầm giọng xuống.
+    """
+    loop = asyncio.get_running_loop()
+
+    def _create_gtts_audio() -> bytes:
+        # Tạo gTTS (chỉ chạy đồng bộ, nên phải đưa vào thread pool)
+        tts = gTTS(text=speech_text, lang="vi", slow=False)
+        mp3_io = io.BytesIO()
+        tts.write_to_fp(mp3_io)
+        mp3_io.seek(0)
+        return mp3_io.read()
+
+    try:
+        # 1. Lấy audio gốc từ gTTS (tối đa GTTS_TIMEOUT_SECONDS giây)
+        audio_bytes = await asyncio.wait_for(
+            loop.run_in_executor(None, _create_gtts_audio),
+            timeout=GTTS_TIMEOUT_SECONDS
+        )
+        
+        # 2. Xử lý thay đổi Pitch (Giọng Nam) nếu được yêu cầu
+        # Lưu ý: pydub cần ffmpeg để xử lý mp3
+        if voice == MALE_VOICE_NAME:
+            def _lower_pitch() -> bytes:
+                audio = AudioSegment.from_file(io.BytesIO(audio_bytes), format="mp3")
+                # Thuật toán hạ Pitch bằng cách thay đổi tốc độ khung hình (frame rate)
+                # sau đó ép về 44.1kHz để duy trì tốc độ nói (speed) bình thường.
+                octaves = GTTS_MALE_PITCH_SHIFT / 12.0
+                new_sample_rate = int(audio.frame_rate * (2.0 ** octaves))
+                lowered_audio = audio._spawn(audio.raw_data, overrides={'frame_rate': new_sample_rate})
+                lowered_audio = lowered_audio.set_frame_rate(44100)
+                
+                out_io = io.BytesIO()
+                lowered_audio.export(out_io, format="mp3", bitrate="128k")
+                out_io.seek(0)
+                return out_io.read()
+                
+            try:
+                audio_bytes = await asyncio.wait_for(
+                    loop.run_in_executor(None, _lower_pitch),
+                    timeout=3.0
+                )
+            except Exception as e:
+                # Nếu máy không có ffmpeg, dùng tạm giọng gốc thay vì ném lỗi
+                logger.warning("Không thể hạ pitch giọng nam bằng pydub (cần ffmpeg): %s", e)
+                print(f"DEBUG: Lỗi hạ pitch pydub: {e}")
+
+        # 3. Trả về Data URL
+        encoded = base64.b64encode(audio_bytes).decode("ascii")
+        return f"data:audio/mp3;base64,{encoded}"
+        
+    except Exception as exc:
+        logger.warning("gTTS fallback thất bại: %s", exc)
+        return None
+
+
 async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:
     """Chuyển câu trả lời của Bibo thành audio Base64 Data URL (hoặc None nếu thất bại).
 
@@ -157,8 +225,7 @@ async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optio
     print(f"🎤 Đang tạo giọng: {chosen_voice}")
 
     # Thử tối đa TTS_MAX_ATTEMPTS lần với ĐÚNG giọng bé đã chọn (mạng hay chập chờn).
-    # Mỗi lần tối đa TTS_TIMEOUT_SECONDS giây. Hết lượt vẫn lỗi -> trả text ngay,
-    # Frontend sẽ dùng Web Speech API đọc thay (Bibo không bao giờ bị "câm").
+    # Mỗi lần tối đa TTS_TIMEOUT_SECONDS giây.
     for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
         try:
             return await asyncio.wait_for(
@@ -182,5 +249,13 @@ async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optio
                 exc,
             )
 
-    logger.error("TTS giọng %s thất bại sau %d lần thử — trả về chỉ văn bản.", chosen_voice, TTS_MAX_ATTEMPTS)
+    # Nếu edge-tts lỗi hoàn toàn -> CHUYỂN SANG CƠ CHẾ DỰ PHÒNG BẰNG gTTS
+    logger.warning("edge-tts thất bại. Chuyển sang dùng gTTS (giọng Google) dự phòng...")
+    print(f"🔄 Đang thử lại bằng Google TTS dự phòng (voice={chosen_voice})...")
+    
+    gtts_result = await _synthesize_gtts_to_data_url(speech_text, chosen_voice)
+    if gtts_result:
+        return gtts_result
+
+    logger.error("TTS giọng %s thất bại trên mọi nền tảng — trả về chỉ văn bản.", chosen_voice)
     return None

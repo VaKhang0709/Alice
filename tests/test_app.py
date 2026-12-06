@@ -579,8 +579,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Mỗi lần gọi TTS tối đa 6 giây — đủ để vượt qua lag mạng nhưng không bắt bé chờ lâu."""
-    assert TTS_TIMEOUT_SECONDS <= 6.0
+    """Mỗi lần gọi TTS tối đa 3 giây — fail nhanh, chuyển sớm sang fallback gTTS."""
+    assert TTS_TIMEOUT_SECONDS <= 3.0
 
 
 # ==============================================================================
@@ -769,12 +769,13 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_retries_same_voice_then_gives_up(
+def test_text_to_speech_falls_back_to_gtts_when_edge_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mạng lag: TTS thử lại TỐI ĐA 2 LẦN với đúng giọng đã chọn rồi mới trả None."""
+    """Mạng lag: edge-tts lỗi → tự động chuyển sang gTTS dự phòng (không bao giờ câm)."""
 
     attempts: list[str] = []
+    gtts_called: list[bool] = []
 
     class _AlwaysFailCommunicate:
         def __init__(self, text: str, voice: str, **kwargs: Any) -> None:
@@ -784,7 +785,23 @@ def test_text_to_speech_retries_same_voice_then_gives_up(
             raise RuntimeError("mạng chập chờn")
             yield  # đảm bảo đây là async generator
 
+    async def _fake_gtts(text: str, voice: str) -> str:
+        gtts_called.append(True)
+        return "data:audio/mp3;base64,ZmFrZS1hdWRpbw=="
+
     monkeypatch.setattr(tts_service.edge_tts, "Communicate", _AlwaysFailCommunicate)
-    assert asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé")) is None
-    # Thử lại đúng 2 lần, tuyệt đối không đổi sang giọng khác khi bé đã chọn
-    assert attempts == ["vi-VN-HoaiMyNeural", "vi-VN-HoaiMyNeural"]
+    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _fake_gtts)
+
+    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
+    # 1. edge-tts chỉ thử 1 lần (fail nhanh) với đúng giọng mặc định
+    assert attempts == ["vi-VN-HoaiMyNeural"]
+    # 2. gTTS được gọi làm dự phòng và trả về audio
+    assert gtts_called == [True]
+    assert result is not None
+    assert result.startswith("data:audio/mp3;base64,")
+
+
+def test_gtts_male_voice_pitch_shift_config() -> None:
+    """Giọng Nam (Anh Bibo): gTTS fallback hạ pitch xuống để trầm ấm."""
+    assert tts_service.GTTS_MALE_PITCH_SHIFT < 0  # Âm = hạ trầm
+    assert tts_service.MALE_VOICE_NAME == "vi-VN-NamMinhNeural"

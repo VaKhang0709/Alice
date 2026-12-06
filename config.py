@@ -121,5 +121,5 @@ TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao
 # Mỗi lần gọi edge-tts tối đa 6 giây; mạng Việt Nam hay chập chờn nên cho phép
 # THỬ LẠI tối đa 2 lần (cùng giọng bé đã chọn) trước khi bỏ qua audio và trả text.
 # Nếu vẫn lỗi: Frontend tự dùng Web Speech API đọc thay — Bibo không bao giờ bị "câm".
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "6"))
-TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "2"))
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "3"))
+TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "1"))

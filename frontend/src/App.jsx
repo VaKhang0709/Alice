@@ -48,20 +48,56 @@ const VOICE_SAMPLES = {
   "vi-VN-NamMinhNeural": "Anh Bibo chào bé nha!",
 };
 
-// Kho truyện cổ tích & bài hát thiếu nhi để gợi ý ngẫu nhiên cho bé
+// Kho truyện cổ tích/ngụ ngôn Việt Nam & thế giới phong phú (20+ truyện)
 const STORY_POOL = [
   "Tấm Cám",
   "Ba chú heo con",
   "Cây khế",
   "Alibaba và bốn mươi tên cướp",
+  "Cậu bé chăn cừu",
+  "Nàng Bạch Tuyết và bảy chú lùn",
+  "Thánh Gióng",
+  "Sự tích quả dưa hấu",
   "Rùa và Thỏ",
+  "Cô bé quàng khăn đỏ",
+  "Sự tích hồ Ba Bể",
+  "Thạch Sanh",
+  "Cây tre trăm đốt",
+  "Sọ Dừa",
+  "Truyện Cổ tích Con Rồng cháu Tiên",
+  "Đầm ếch kiêu căng",
+  "Cáo và Chó",
+  "Dê con và Sói",
+  "Bác Lươn và Cá Chình",
+  "Kiến và Chim bồ câu",
+  "Chuột nhà và Chuột đồng",
+  "Truyện ngụ ngôn Người bán thuốc",
 ];
+
+// Kho bài hát thiếu nhi Việt Nam nổi tiếng (20+ bài)
 const SONG_POOL = [
   "Một con vịt",
   "Bắc Kim Thang",
   "Cháu lên ba",
   "Cả nhà thương nhau",
+  "Con cào cào",
   "Chú ếch con",
+  "Rửa mặt như mèo",
+  "Em là hoa hồng nhỏ",
+  "Đội kèn tí hon",
+  "Con chim non",
+  "Cháu vẽ ông mặt trời",
+  "Bà ơi bà cháu",
+  "Tập đếm",
+  "Con bướm xinh",
+  "Quê hương tươi đẹp",
+  "Đi cấy",
+  "Bông hồng tặng cô",
+  "Thiếu nhi thế giới",
+  "Nụ cười em",
+  "Lớp chúng mình",
+  "Chuỗi hạt yêu thương",
+  "Con cáo và chùm nho",
 ];
 const randomOf = (pool) => pool[Math.floor(Math.random() * pool.length)];
 
@@ -135,8 +171,9 @@ export default function App() {
     }
   }, [isSpeaking]);
 
-  // TỰ DÒ VỊ TRÍ BÉ: ưu tiên GPS trình duyệt (chính xác), lỗi/từ chối thì
-  // dùng API IP miễn phí (ipapi.co). Chỉ lấy tên tỉnh/thành để gợi ý thời tiết.
+  // TỰ DÒ VỊ TRÍ BÉ: ưu tiên gọi ipapi.co (nhanh, không cần quyền), 
+  // nếu thất bại thì thử geolocation (chính xác hơn nhưng cần quyền).
+  // Chỉ lấy tên tỉnh/thành để gợi ý thời tiết — KHÔNG lưu trữ thông tin riêng tư.
   useEffect(() => {
     let cancelled = false;
     const applyCity = (name) => {
@@ -144,32 +181,38 @@ export default function App() {
         setCity(name.trim());
       }
     };
-    const fallbackByIp = () => {
-      fetch("https://ipapi.co/json/")
-        .then((res) => res.json())
-        .then((data) => applyCity(data.city || data.region))
-        .catch(() => {});
-    };
-
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          const { latitude, longitude } = position.coords;
-          fetch(
-            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=vi`,
-          )
-            .then((res) => res.json())
-            .then((data) =>
-              applyCity(data.city || data.locality || data.principalSubdivision),
-            )
-            .catch(fallbackByIp);
-        },
-        () => fallbackByIp(), // bé từ chối chia sẻ GPS -> dò qua IP
-        { timeout: 4000 },
-      );
-    } else {
-      fallbackByIp();
-    }
+    
+    // Bước 1: Thử ipapi.co trước (nhanh, không cần xin quyền)
+    fetch("https://ipapi.co/json/")
+      .then((res) => res.json())
+      .then((data) => {
+        const cityName = data.city || data.region;
+        if (cityName) {
+          applyCity(cityName);
+        } else {
+          throw new Error("ipapi không trả về city");
+        }
+      })
+      .catch(() => {
+        // Bước 2: ipapi lỗi -> thử geolocation (cần quyền của bé)
+        if (navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition(
+            (position) => {
+              const { latitude, longitude } = position.coords;
+              fetch(
+                `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=vi`,
+              )
+                .then((res) => res.json())
+                .then((data) =>
+                  applyCity(data.city || data.locality || data.principalSubdivision),
+                )
+                .catch(() => {});
+            },
+            () => {}, // Từ chối quyền -> không sao, dùng fallback text
+            { timeout: 4000 },
+          );
+        }
+      });
 
     return () => {
       cancelled = true;
@@ -376,7 +419,7 @@ export default function App() {
   }, [sessionId]);
 
   // ------------------------- GỢI Ý NHANH (QUICK PROMPTS) -------------------------
-  // Danh sách nút gợi ý: truyện/bài hát NGẪU NHIÊN, thời tiết theo VỊ TRÍ THẬT của bé
+  // Danh sách nút gợi ý: truyện/bài hát NGẪU NHIÊN từ kho 20+, thời tiết theo VỊ TRÍ THẬT
   const quickPrompts = [
     {
       icon: "🌦️",

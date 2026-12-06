@@ -21,6 +21,80 @@ import { getMouthLevel } from "../utils/audioAnalyzer";
 const MODEL_URL = "/models/bibo.glb";
 
 /**
+ * Quét TỰ ĐỘNG cây xương (THREE.Bone) của model rigged để tìm:
+ * đầu/cổ (head), cánh trái (wingL), cánh phải (wingR), đuôi (tail), thân (spine).
+ *
+ * Chiến lược 3 lớp:
+ * 1. Khớp theo TÊN chuẩn (head/neck/wing/spine...) nếu rig đặt tên rõ ràng.
+ * 2. Suy luận theo TỌA ĐỘ THẾ GIỚI: đầu = xương cao nhất có con; cánh = 2 xương
+ *    xa trục giữa nhất về 2 phía trái/phải (ưu tiên xương gốc của chuỗi);
+ *    đuôi = xương nằm lùi ra sau nhất (z âm).
+ * 3. Fallback cứng cho rig SmartRig của bibo.glb (Bone_013/016/019/005/001).
+ */
+function scanRigBones(scene) {
+  const bones = [];
+  scene.traverse((object3d) => {
+    if (object3d.isBone) bones.push(object3d);
+  });
+  if (!bones.length) return null;
+
+  // Đo tọa độ thế giới + độ sâu trong cây xương của từng khớp
+  scene.updateWorldMatrix(true, true);
+  const temp = new Vector3();
+  const entries = bones.map((bone) => {
+    bone.getWorldPosition(temp);
+    let depth = 0;
+    for (let p = bone.parent; p; p = p.parent) depth += 1;
+    const hasBoneChild = (bone.children || []).some((child) => child.isBone);
+    return { bone, x: temp.x, y: temp.y, z: temp.z, depth, hasBoneChild };
+  });
+
+  const byName = (regex) =>
+    entries.find((entry) => regex.test(entry.bone.name))?.bone || null;
+
+  // --- Lớp 1 + 2: tên chuẩn, rồi suy luận tọa độ ---
+  let head = byName(/head|neck/i);
+  if (!head) {
+    // Đầu = xương CAO NHẤT còn có con (đỉnh chuỗi cổ->đầu)
+    head =
+      entries
+        .filter((entry) => entry.hasBoneChild)
+        .reduce((best, entry) => (entry.y > best.y ? entry : best))?.bone || null;
+  }
+
+  let wingL = byName(/wing.*(l|left)|left.*wing/i);
+  let wingR = byName(/wing.*(r|right)|right.*wing/i);
+  if (!wingL || !wingR) {
+    // Cánh = xương xa trục giữa nhất mỗi phía, ưu tiên xương GỐC của chuỗi (depth nhỏ)
+    const leftSide = entries.filter((entry) => entry.x < -0.2);
+    const rightSide = entries.filter((entry) => entry.x > 0.2);
+    const pickWingRoot = (side) =>
+      side.sort((a, b) => Math.abs(b.x) - Math.abs(a.x) || a.depth - b.depth)[0]?.bone ||
+      null;
+    wingL = wingL || pickWingRoot(leftSide);
+    wingR = wingR || pickWingRoot(rightSide);
+  }
+
+  let tail = byName(/tail/i);
+  if (!tail) {
+    // Đuôi = xương nằm lùi ra sau nhất (z nhỏ nhất)
+    tail = entries.reduce((best, entry) => (entry.z < best.z ? entry : best))?.bone || null;
+  }
+
+  let spine = byName(/spine|body|hips|root/i);
+
+  // --- Lớp 3: fallback cứng đúng tên xương của rig SmartRig trong bibo.glb ---
+  const byExactName = (name) => scene.getObjectByName(name) || null;
+  return {
+    head: head || byExactName("Bone_013"),
+    wingL: wingL || byExactName("Bone_016"),
+    wingR: wingR || byExactName("Bone_019"),
+    tail: tail || byExactName("Bone_005"),
+    spine: spine || byExactName("Bone_001"),
+  };
+}
+
+/**
  * Hook animation thủ tục DÙNG CHUNG cho cả model .glb lẫn gà con fallback.
  * Mọi chuyển động đều dùng MathUtils.damp nên mượt ở mọi tốc độ khung hình.
  *
@@ -267,163 +341,10 @@ function GlbBibo({ status }) {
   );
 }
 
-/** Gà con Bibo dựng bằng mesh cơ bản — fallback khi chưa có file .glb. */
-function BiboChick({ status }) {
-  const bodyRef = useRef();
-  const eyesRef = useRef(); // Cụm 2 mắt (chớp mắt = bóp scale Y)
-  const pupilsRef = useRef(); // Cụm 2 đồng tử (đảo mắt khi suy nghĩ)
-  const lowerBeakRef = useRef(); // Mỏ dưới (lip-sync)
+/** Gà con Bibo fallback — ĐÃ XÓA HOÀN TOÀN theo yêu cầu người dùng.
+ * Nếu /models/bibo.glb thiếu/hỏng, GlbErrorBoundary sẽ hiển thị thông báo lỗi thay thế. */
 
-  const nextBlinkAtRef = useRef(2.0);
-  const blinkUntilRef = useRef(0);
-
-  // Toàn thân: lơ lửng / thở / nghiêng / nhún nhảy theo giọng nói
-  const voiceLevelRef = useProceduralMotion(bodyRef, status);
-
-  useFrame((state, delta) => {
-    const t = state.clock.elapsedTime;
-
-    // ---------- CHỚP MẮT NGẪU NHIÊN (2-5 giây/lần) ----------
-    if (t > nextBlinkAtRef.current) {
-      blinkUntilRef.current = t + 0.14;
-      nextBlinkAtRef.current = t + 2 + Math.random() * 3.5;
-    }
-    const isBlinking = t < blinkUntilRef.current;
-    if (eyesRef.current) {
-      eyesRef.current.scale.y = MathUtils.damp(
-        eyesRef.current.scale.y,
-        isBlinking ? 0.08 : 1,
-        18,
-        delta,
-      );
-    }
-
-    // ---------- THINKING: đồng tử đảo qua lại ----------
-    if (pupilsRef.current) {
-      const lookX = status === "thinking" ? Math.sin(t * 2.6) * 0.05 : 0;
-      const lookY = status === "thinking" ? Math.cos(t * 1.9) * 0.02 : 0;
-      pupilsRef.current.position.x = MathUtils.damp(
-        pupilsRef.current.position.x,
-        lookX,
-        6,
-        delta,
-      );
-      pupilsRef.current.position.y = MathUtils.damp(
-        pupilsRef.current.position.y,
-        lookY,
-        6,
-        delta,
-      );
-    }
-
-    // ---------- LIP-SYNC MỎ (fallback): mỏ dưới mở theo biên độ giọng nói ----------
-    if (lowerBeakRef.current) {
-      const open = voiceLevelRef.current;
-      lowerBeakRef.current.rotation.x = open * 0.85;
-      lowerBeakRef.current.position.y = -0.16 - open * 0.05;
-    }
-  });
-
-  return (
-    <group ref={bodyRef}>
-      {/* Thân tròn vàng */}
-      <mesh>
-        <sphereGeometry args={[1.05, 48, 48]} />
-        <meshStandardMaterial color="#FFD54F" roughness={0.55} />
-      </mesh>
-
-      {/* Bụng trắng kem */}
-      <mesh position={[0, -0.38, 0.6]} scale={[1, 0.85, 0.6]}>
-        <sphereGeometry args={[0.68, 32, 32]} />
-        <meshStandardMaterial color="#FFF3D6" roughness={0.7} />
-      </mesh>
-
-      {/* Cụm lông nhọn trên đầu */}
-      <mesh position={[0, 1.12, 0]} rotation={[0.15, 0, 0.12]}>
-        <coneGeometry args={[0.15, 0.34, 20]} />
-        <meshStandardMaterial color="#FFB300" roughness={0.6} />
-      </mesh>
-
-      {/* 2 cánh */}
-      <mesh position={[-1.02, -0.08, 0.05]} rotation={[0, 0, 0.3]} scale={[0.28, 0.55, 0.72]}>
-        <sphereGeometry args={[1, 24, 24]} />
-        <meshStandardMaterial color="#FFCA28" roughness={0.6} />
-      </mesh>
-      <mesh position={[1.02, -0.08, 0.05]} rotation={[0, 0, -0.3]} scale={[0.28, 0.55, 0.72]}>
-        <sphereGeometry args={[1, 24, 24]} />
-        <meshStandardMaterial color="#FFCA28" roughness={0.6} />
-      </mesh>
-
-      {/* 2 chân nhỏ màu cam */}
-      <mesh position={[-0.34, -1.02, 0.3]} scale={[1.15, 0.45, 1.35]}>
-        <sphereGeometry args={[0.17, 20, 20]} />
-        <meshStandardMaterial color="#FF8F00" roughness={0.6} />
-      </mesh>
-      <mesh position={[0.34, -1.02, 0.3]} scale={[1.15, 0.45, 1.35]}>
-        <sphereGeometry args={[0.17, 20, 20]} />
-        <meshStandardMaterial color="#FF8F00" roughness={0.6} />
-      </mesh>
-
-      {/* Cụm mắt (scale Y để chớp mắt) */}
-      <group ref={eyesRef}>
-        <mesh position={[-0.37, 0.3, 0.8]}>
-          <sphereGeometry args={[0.21, 24, 24]} />
-          <meshStandardMaterial color="#FFFFFF" roughness={0.2} />
-        </mesh>
-        <mesh position={[0.37, 0.3, 0.8]}>
-          <sphereGeometry args={[0.21, 24, 24]} />
-          <meshStandardMaterial color="#FFFFFF" roughness={0.2} />
-        </mesh>
-
-        {/* Cụm đồng tử (đảo khi suy nghĩ) */}
-        <group ref={pupilsRef}>
-          <mesh position={[-0.37, 0.3, 0.94]}>
-            <sphereGeometry args={[0.105, 20, 20]} />
-            <meshStandardMaterial color="#263238" roughness={0.15} />
-          </mesh>
-          <mesh position={[0.37, 0.3, 0.94]}>
-            <sphereGeometry args={[0.105, 20, 20]} />
-            <meshStandardMaterial color="#263238" roughness={0.15} />
-          </mesh>
-          <mesh position={[-0.33, 0.35, 1.02]}>
-            <sphereGeometry args={[0.038, 12, 12]} />
-            <meshBasicMaterial color="#FFFFFF" />
-          </mesh>
-          <mesh position={[0.41, 0.35, 1.02]}>
-            <sphereGeometry args={[0.038, 12, 12]} />
-            <meshBasicMaterial color="#FFFFFF" />
-          </mesh>
-        </group>
-      </group>
-
-      {/* Má hồng ửng */}
-      <mesh position={[-0.66, -0.02, 0.68]} scale={[1, 0.7, 0.5]}>
-        <sphereGeometry args={[0.15, 20, 20]} />
-        <meshStandardMaterial color="#FF8A80" roughness={0.8} />
-      </mesh>
-      <mesh position={[0.66, -0.02, 0.68]} scale={[1, 0.7, 0.5]}>
-        <sphereGeometry args={[0.15, 20, 20]} />
-        <meshStandardMaterial color="#FF8A80" roughness={0.8} />
-      </mesh>
-
-      {/* Mỏ trên (cố định) */}
-      <mesh position={[0, -0.1, 0.98]} rotation={[Math.PI / 2, 0, 0]}>
-        <coneGeometry args={[0.18, 0.3, 24]} />
-        <meshStandardMaterial color="#FF8F00" roughness={0.5} />
-      </mesh>
-
-      {/* Mỏ dưới (LIP-SYNC): xoay mở xuống theo biên độ âm thanh */}
-      <group ref={lowerBeakRef} position={[0, -0.16, 0.96]}>
-        <mesh rotation={[Math.PI / 2, 0, 0]}>
-          <coneGeometry args={[0.13, 0.2, 24]} />
-          <meshStandardMaterial color="#F57F00" roughness={0.5} />
-        </mesh>
-      </group>
-    </group>
-  );
-}
-
-/** Bắt lỗi nạp .glb (thiếu file / file hỏng) -> chuyển mượt sang gà con fallback. */
+/** Bắt lỗi nạp .glb (thiếu file / file hỏng) -> hiển thị thông báo lỗi thân thiện. */
 class GlbErrorBoundary extends Component {
   constructor(props) {
     super(props);
@@ -435,15 +356,29 @@ class GlbErrorBoundary extends Component {
   }
 
   componentDidCatch(error) {
-    console.info(
-      "Không nạp được /models/bibo.glb -> dùng gà con dựng bằng code làm fallback.",
+    console.error(
+      "LỖI NGHIÊM TRỌNG: Không thể nạp model Bibo từ /models/bibo.glb!",
       error,
     );
   }
 
   render() {
     if (this.state.hasError) {
-      return this.props.fallback;
+      // Thay vì hiển thị con gà dự phòng xấu xí, hiển thị thông báo lỗi nhẹ nhàng
+      return (
+        <div className="flex h-full w-full flex-col items-center justify-center rounded-3xl bg-amber-50/80 p-6 text-center backdrop-blur-sm">
+          <div className="text-6xl">😢</div>
+          <p className="mt-4 text-lg font-semibold text-amber-800">
+            Bibo đang bị lạc!
+          </p>
+          <p className="mt-2 text-sm text-amber-600">
+            Không tìm thấy file model 3D.
+            <br />
+            Vui lòng kiểm tra lại đường dẫn{" "}
+            <code className="rounded bg-amber-100 px-1 font-mono">/models/bibo.glb</code>
+          </p>
+        </div>
+      );
     }
     return this.props.children;
   }
@@ -529,8 +464,8 @@ export default function Avatar3D({ status = "idle" }) {
           </Suspense>
         </EnvironmentFallback>
 
-        {/* Ưu tiên model .glb rigged thật; thiếu file thì dùng gà con dựng bằng code */}
-        <GlbErrorBoundary fallback={<BiboChick status={status} />}>
+        {/* Model Bibo 3D rigged thật (bắt buộc /models/bibo.glb tồn tại) */}
+        <GlbErrorBoundary>
           <Suspense fallback={null}>
             <GlbBibo status={status} />
           </Suspense>

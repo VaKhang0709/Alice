@@ -19,3 +19,7 @@ pytest>=8.0.0
 
 # Chuyển văn bản thành giọng nói tiếng Việt (Text-to-Speech) cho Bibo
 edge-tts>=7.0.0
+
+# Dự phòng TTS (Google Translate) và xử lý pitch giọng Nam
+gTTS>=2.5.4
+pydub>=0.25.1
