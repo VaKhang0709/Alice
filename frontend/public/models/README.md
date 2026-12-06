@@ -6,8 +6,6 @@ Frontend tự động nạp bằng `useGLTF("/models/bibo.glb")` và điều khi
 - Bone_016 / Bone_019 (2 cánh): vỗ cánh khi Bibo nói
 - Bone_005 (đuôi): vẫy vui vẻ
 
-`little_chick.glb` là bản cũ không có khung xương, giữ lại làm dự phòng.
-
 Nếu bạn muốn thay bằng model khác:
 1. Đổi tên file mới thành `bibo.glb` và ghi đè vào đây, HOẶC
 2. Sửa hằng `MODEL_URL` trong `frontend/src/components/Avatar3D.jsx`.
