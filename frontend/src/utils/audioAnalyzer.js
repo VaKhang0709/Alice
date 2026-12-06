@@ -87,9 +87,33 @@ export function normalizeForSpeech(text) {
 
 // Thông số giọng trình duyệt tương ứng với 2 nhân cách giọng của Bibo
 const BROWSER_VOICE_PROFILES = {
-  "vi-VN-HoaiMyNeural": { pitch: 1.15, rate: 1.0 }, // Chị Bibo: giọng trong trẻo, vui vẻ
-  "vi-VN-NamMinhNeural": { pitch: 0.75, rate: 0.95 }, // Anh Bibo: hạ trầm thành giọng nam kể chuyện
+  "vi-VN-HoaiMyNeural": { pitch: 1.15, rate: 1.05 }, // Chị Bibo: giọng trong trẻo, vui vẻ
+  "vi-VN-NamMinhNeural": { pitch: 0.65, rate: 0.9 }, // Anh Bibo: hạ trầm thành giọng nam kể chuyện
 };
+
+/** Tìm voice tiếng Việt của trình duyệt khớp giới tính giọng đã chọn (nếu có). */
+function pickBrowserVoice(voiceId) {
+  try {
+    const viVoices = window.speechSynthesis
+      .getVoices()
+      .filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+    if (!viVoices.length) return null;
+    if (voiceId === "vi-VN-NamMinhNeural") {
+      // Ưu tiên voice NAM tiếng Việt (ví dụ "Microsoft NamMinh Online...") nếu có
+      return (
+        viVoices.find((v) => /nam/i.test(v.name)) ||
+        viVoices.find((v) => /\bmale\b/i.test(v.name) && !/female/i.test(v.name)) ||
+        viVoices[0]
+      );
+    }
+    // Chị Bibo: ưu tiên voice nữ tiếng Việt (HoaiMy / "Nữ" / Female)
+    return (
+      viVoices.find((v) => /hoai|my\b|nữ|female/i.test(v.name)) || viVoices[0]
+    );
+  } catch {
+    return null;
+  }
+}
 
 /**
  * CỨU CÁNH KHI edge-tts THẤT BẠI: đọc câu trả lời bằng Web Speech API của
@@ -113,6 +137,9 @@ export function speakBrowserVoice(text, voiceId) {
   utterance.lang = "vi-VN"; // Giọng tiếng Việt của trình duyệt
   utterance.rate = profile.rate;
   utterance.pitch = profile.pitch;
+  // Nếu trình duyệt có voice tiếng Việt đúng giới tính (nam/nữ) thì gán luôn
+  const matchedVoice = pickBrowserVoice(voiceId);
+  if (matchedVoice) utterance.voice = matchedVoice;
   window.speechSynthesis.speak(utterance);
   return utterance;
 }

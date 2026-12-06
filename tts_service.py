@@ -153,6 +153,7 @@ async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optio
         return None
 
     chosen_voice = (voice or TTS_VOICE).strip() or TTS_VOICE
+    print(f"🎤 Đang tạo giọng: {chosen_voice}")
 
     # CHỈ THỬ ĐÚNG 1 GIỌNG với timeout ngắn (mặc định 2s). Mạng Việt Nam hay làm
     # edge-tts bị timeout nên không retry nhiều giọng (tốn 8s vô ích) — lỗi thì

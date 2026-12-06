@@ -14,7 +14,7 @@
 
 import { Component, Suspense, useMemo, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { Center, ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
+import { ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, MathUtils, SRGBColorSpace, Vector3 } from "three";
 import { getMouthLevel } from "../utils/audioAnalyzer";
 
@@ -156,7 +156,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
 }
 
 /**
- * Model .glb rigged của Bibo: bọc <Center top> để đỉnh đầu neo đúng vị trí,
+ * Model .glb rigged của Bibo: căn giữa bằng Box3 (đo kích thước + tâm THỰC TẾ),
  * tự SCALE vừa khung nhìn, chuẩn hóa màu sRGB (chống xám) cho mọi material.
  */
 function GlbBibo({ status }) {
@@ -174,8 +174,8 @@ function GlbBibo({ status }) {
     [scene],
   );
 
-  // "Đánh thức" material để giữ nguyên màu vàng kem gốc + đo kích thước để scale
-  const modelScale = useMemo(() => {
+  // "Đánh thức" material để giữ nguyên màu vàng kem gốc + đo Box3 để CENTER + SCALE
+  const normalization = useMemo(() => {
     scene.traverse((object3d) => {
       if (object3d.isMesh && object3d.material) {
         const materials = Array.isArray(object3d.material)
@@ -193,22 +193,32 @@ function GlbBibo({ status }) {
       }
     });
 
+    // Đo kích thước & tâm điểm thực tế của model bằng Bounding Box
     const box = new Box3().setFromObject(scene);
     const size = box.getSize(new Vector3());
-    // Đưa chiều cao model về ~2.2 đơn vị thế giới cho vừa khung camera face-to-face
-    return 2.2 / (size.y || 1);
+    const center = box.getCenter(new Vector3());
+    // Tự động scale vừa vặn khung nhìn theo cạnh dài nhất
+    const maxDim = Math.max(size.x, size.y, size.z);
+    const scale = 2.2 / (maxDim || 1);
+    return { scale, center };
   }, [scene]);
 
-  useProceduralMotion(bodyRef, status, { bones, baseY: 1.15 });
+  useProceduralMotion(bodyRef, status, { bones, baseY: 0 });
 
   return (
-    // Đỉnh đầu Bibo neo tại y=1.15; thân buông xuống -> chân chạm đúng "sàn" ảo
-    <group ref={bodyRef} position={[0, 1.15, 0]}>
-      <Center top>
-        <group scale={modelScale}>
+    <group ref={bodyRef}>
+      <group scale={normalization.scale}>
+        {/* Dịch tâm model về đúng gốc tọa độ, hạ nhẹ 0.2 để Bibo đứng vững trên sàn */}
+        <group
+          position={[
+            -normalization.center.x,
+            -normalization.center.y - 0.2,
+            -normalization.center.z,
+          ]}
+        >
           <primitive object={scene} />
         </group>
-      </Center>
+      </group>
     </group>
   );
 }
@@ -453,7 +463,7 @@ export default function Avatar3D({ status = "idle" }) {
       <Canvas
         // Giới hạn pixel ratio để giữ 60 FPS trên máy phổ thông
         dpr={[1, 1.75]}
-        camera={{ position: [0, 0.45, 3.8], fov: 40 }}
+        camera={{ position: [0, 0.3, 4.0], fov: 45 }}
         gl={{ antialias: true, alpha: true }}
         // Bật không gian màu sRGB cho kết xuất -> giữ nguyên màu vàng óng gốc của model
         onCreated={(state) => {
@@ -483,7 +493,7 @@ export default function Avatar3D({ status = "idle" }) {
 
         {/* Đổ bóng mềm dưới chân — tạo cảm giác chân thực, mềm mại */}
         <ContactShadows
-          position={[0, -1.15, 0]}
+          position={[0, -1.35, 0]}
           opacity={0.4}
           scale={5}
           blur={2.4}

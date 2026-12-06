@@ -273,13 +273,8 @@ export default function App() {
   const avatarStatus = isCelebrating ? "celebrate" : isSpeaking ? "speaking" : status;
 
   return (
-    <div className="relative h-dvh w-full overflow-hidden bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
-      {/* CANVAS 3D TRỌN MÀN HÌNH — góc nhìn trực diện như gọi FaceTime với Bibo */}
-      <div className="absolute inset-0" aria-label="Nhân vật Bibo">
-        <Avatar3D status={avatarStatus} />
-      </div>
-
-      {/* Header nổi: logo Bibo + nút chơi lại */}
+    <div className="relative flex h-dvh flex-col bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
+      {/* Header nổi: logo Bibo + nút chơi lại (đè nhẹ lên sân khấu 3D) */}
       <header className="absolute inset-x-0 top-0 z-20 flex items-start justify-between px-4 py-3">
         <div className="flex items-center gap-2 rounded-full bg-white/80 py-2 pr-5 pl-3 shadow-lg backdrop-blur">
           <span className="float-slow text-3xl" aria-hidden="true">
@@ -303,46 +298,55 @@ export default function App() {
         </button>
       </header>
 
-      {/* SUBTITLE / POP-UP: bong bóng hội thoại nổi cạnh Bibo, tự focus câu mới nhất */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-44 z-10 flex justify-center sm:bottom-40">
-        <div className="chat-scroll pointer-events-auto flex max-h-[36dvh] w-full max-w-2xl flex-col gap-2.5 overflow-y-auto px-4 py-2 [mask-image:linear-gradient(to_bottom,transparent,black_2.5rem)]">
-          {messages.map((message) => (
-            <ChatBubble
-              key={message.id}
-              message={message}
-              onReplayAudio={playVoiceReply}
-              onReplayText={speakFallbackReply}
-            />
-          ))}
+      {/* SÂN KHẤU 3D: Bibo luôn đứng trung tâm nửa trên màn hình (~52vh),
+          không bao giờ bị bong bóng chat đẩy trôi */}
+      <section className="relative h-[52dvh] shrink-0" aria-label="Nhân vật Bibo">
+        <Avatar3D status={avatarStatus} />
+      </section>
 
-          {/* Bong bóng chờ khi Bibo đang suy nghĩ */}
-          {status === "thinking" && (
-            <div className="bubble-in flex justify-start">
-              <div className="flex items-end gap-2">
-                <span
-                  className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-300 text-2xl shadow-md"
-                  aria-hidden="true"
-                >
-                  🐥
-                </span>
-                <div className="flex items-center gap-1.5 rounded-3xl rounded-bl-md border-2 border-amber-300 bg-white/95 px-5 py-4 shadow-md">
-                  {[0, 1, 2].map((index) => (
-                    <span
-                      key={index}
-                      className="dot-bounce inline-block h-2.5 w-2.5 rounded-full bg-amber-400"
-                      style={{ animationDelay: `${index * 0.18}s` }}
-                    />
-                  ))}
+      {/* SUBTITLE: bong bóng hội thoại nằm ngay DƯỚI Bibo, bo tròn viền sáng,
+          tự động cuộn tới câu mới nhất */}
+      <section className="flex min-h-0 flex-1 justify-center px-3">
+        <div className="chat-scroll w-full max-w-2xl overflow-y-auto rounded-3xl border-2 border-amber-200/70 bg-white/45 px-3 py-3 shadow-inner backdrop-blur-sm">
+          <div className="flex flex-col gap-2.5">
+            {messages.map((message) => (
+              <ChatBubble
+                key={message.id}
+                message={message}
+                onReplayAudio={playVoiceReply}
+                onReplayText={speakFallbackReply}
+              />
+            ))}
+
+            {/* Bong bóng chờ khi Bibo đang suy nghĩ */}
+            {status === "thinking" && (
+              <div className="bubble-in flex justify-start">
+                <div className="flex items-end gap-2">
+                  <span
+                    className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-300 text-2xl shadow-md"
+                    aria-hidden="true"
+                  >
+                    🐥
+                  </span>
+                  <div className="flex items-center gap-1.5 rounded-3xl rounded-bl-md border-2 border-amber-300 bg-white/95 px-5 py-4 shadow-md">
+                    {[0, 1, 2].map((index) => (
+                      <span
+                        key={index}
+                        className="dot-bounce inline-block h-2.5 w-2.5 rounded-full bg-amber-400"
+                        style={{ animationDelay: `${index * 0.18}s` }}
+                      />
+                    ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
-          <div ref={chatEndRef} />
+            )}
+            <div ref={chatEndRef} />
+          </div>
         </div>
-      </div>
+      </section>
 
       {/* FLOATING BOTTOM BAR: dòng trạng thái + thanh điều khiển nổi */}
-      <footer className="absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
+      <footer className="flex shrink-0 flex-col items-center gap-1 px-3 pt-1 pb-3">
         <StatusIndicator status={status} speechSupported={speechSupported} />
 
         <div className="flex w-full max-w-3xl items-end gap-2 rounded-[2rem] bg-white/85 p-2 pl-3 shadow-2xl backdrop-blur">
