@@ -88,7 +88,7 @@ export function normalizeForSpeech(text) {
 // Thông số giọng trình duyệt tương ứng với 2 nhân cách giọng của Bibo
 const BROWSER_VOICE_PROFILES = {
   "vi-VN-HoaiMyNeural": { pitch: 1.15, rate: 1.05 }, // Chị Bibo: giọng trong trẻo, vui vẻ
-  "vi-VN-NamMinhNeural": { pitch: 0.6, rate: 0.9 }, // Anh Bibo: hạ trầm rõ rệt thành giọng nam
+  "vi-VN-NamMinhNeural": { pitch: 0.55, rate: 0.88 }, // Anh Bibo: hạ trầm rõ rệt thành giọng nam
 };
 
 /** Tìm voice tiếng Việt của trình duyệt khớp giới tính giọng đã chọn (nếu có). */

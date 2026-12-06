@@ -6,6 +6,7 @@ import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
 import { playVoice, speakBrowserVoice, stopVoice } from "./utils/audioAnalyzer";
+import { startBgm, stopBgm } from "./utils/bgm";
 import { playBlip, playPop } from "./utils/sound";
 
 // API nhận diện giọng nói của trình duyệt (Chrome/Edge hỗ trợ tốt nhất)
@@ -43,37 +44,26 @@ const CELEBRATE_DURATION_MS = 3400; // thời gian nhảy mừng trước khi v�
 
 // Câu chào mẫu để nghe thử giọng ngay khi bấm đổi giọng
 const VOICE_SAMPLES = {
-  "vi-VN-HoaiMyNeural": "Chị Bibo chào bé nha!",
-  "vi-VN-NamMinhNeural": "Chào bé, anh là Bibo đây!",
+  "vi-VN-HoaiMyNeural": "Chị Bibo chào bé nhé!",
+  "vi-VN-NamMinhNeural": "Anh Bibo chào bé nha!",
 };
 
-// Thanh gợi ý nhanh: bé bấm là gửi ngay, kèm "mood" điều khiển điệu nhảy của Bibo
-const QUICK_PROMPTS = [
-  {
-    icon: "📖",
-    label: "Kể chuyện cổ tích",
-    text: "Bibo kể cho bé nghe một chuyện cổ tích hay đi, ví dụ chuyện Thỏ và Rùa!",
-    mood: "story",
-  },
-  {
-    icon: "🎵",
-    label: "Hát cho bé nghe",
-    text: "Bibo hát bài Chú ếch con cho bé nghe đi!",
-    mood: "song",
-  },
-  {
-    icon: "🧮",
-    label: "Đố toán vui",
-    text: "Bibo đố bé một bài toán vui đi!",
-    mood: null,
-  },
-  {
-    icon: "🌦️",
-    label: "Xem thời tiết",
-    text: "Bibo ơi, thời tiết ở thành phố của bé hôm nay thế nào?",
-    mood: null,
-  },
+// Kho truyện cổ tích & bài hát thiếu nhi để gợi ý ngẫu nhiên cho bé
+const STORY_POOL = [
+  "Tấm Cám",
+  "Ba chú heo con",
+  "Cây khế",
+  "Alibaba và bốn mươi tên cướp",
+  "Rùa và Thỏ",
 ];
+const SONG_POOL = [
+  "Một con vịt",
+  "Bắc Kim Thang",
+  "Cháu lên ba",
+  "Cả nhà thương nhau",
+  "Chú ếch con",
+];
+const randomOf = (pool) => pool[Math.floor(Math.random() * pool.length)];
 
 /** Tạo mã phiên mới và lưu vào localStorage để Bibo nhớ ngữ cảnh giữa các lần mở app */
 function createSessionId() {
@@ -93,6 +83,11 @@ export default function App() {
   const [isCelebrating, setIsCelebrating] = useState(false); // Bibo đang nhảy mừng
   // "song" = Bibo đang hát -> nhảy múa | "story" = đang kể chuyện -> đung đưa ấm áp
   const [speakingMood, setSpeakingMood] = useState(null);
+  // Tỉnh/thành phố thực tế của bé (tự dò qua geolocation / IP)
+  const [city, setCity] = useState("");
+  // Truyện/bài hát đang được gợi ý trên nút bấm (đổi ngẫu nhiên sau mỗi lần bấm)
+  const [storyPick, setStoryPick] = useState(() => randomOf(STORY_POOL));
+  const [songPick, setSongPick] = useState(() => randomOf(SONG_POOL));
   // Giọng đọc bé chọn (Chị Bibo / Anh Bibo) — lưu lại cho lần mở app sau
   const [voice, setVoice] = useState(
     () => localStorage.getItem("bibo_voice") || VOICE_OPTIONS[0].id,
@@ -120,12 +115,64 @@ export default function App() {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, status]);
 
-  // Dọn dẹp khi đóng trang: dừng nghe, dừng phát âm thanh, hủy timer nhảy mừng
+  // Dọn dẹp khi đóng trang: dừng nghe, dừng phát âm thanh, tắt nhạc nền, hủy timer
   useEffect(() => {
     return () => {
       recognitionRef.current?.abort();
       stopVoice();
+      stopBgm();
       clearTimeout(celebrateTimerRef.current);
+    };
+  }, []);
+
+  // NHẠC NỀN: Bibo bắt đầu nói/kể/hát -> fade-in nhạc hộp nhẹ nhàng;
+  // nói xong -> fade-out mượt mà
+  useEffect(() => {
+    if (isSpeaking) {
+      startBgm();
+    } else {
+      stopBgm();
+    }
+  }, [isSpeaking]);
+
+  // TỰ DÒ VỊ TRÍ BÉ: ưu tiên GPS trình duyệt (chính xác), lỗi/từ chối thì
+  // dùng API IP miễn phí (ipapi.co). Chỉ lấy tên tỉnh/thành để gợi ý thời tiết.
+  useEffect(() => {
+    let cancelled = false;
+    const applyCity = (name) => {
+      if (!cancelled && typeof name === "string" && name.trim()) {
+        setCity(name.trim());
+      }
+    };
+    const fallbackByIp = () => {
+      fetch("https://ipapi.co/json/")
+        .then((res) => res.json())
+        .then((data) => applyCity(data.city || data.region))
+        .catch(() => {});
+    };
+
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const { latitude, longitude } = position.coords;
+          fetch(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=vi`,
+          )
+            .then((res) => res.json())
+            .then((data) =>
+              applyCity(data.city || data.locality || data.principalSubdivision),
+            )
+            .catch(fallbackByIp);
+        },
+        () => fallbackByIp(), // bé từ chối chia sẻ GPS -> dò qua IP
+        { timeout: 4000 },
+      );
+    } else {
+      fallbackByIp();
+    }
+
+    return () => {
+      cancelled = true;
     };
   }, []);
 
@@ -329,10 +376,43 @@ export default function App() {
   }, [sessionId]);
 
   // ------------------------- GỢI Ý NHANH (QUICK PROMPTS) -------------------------
+  // Danh sách nút gợi ý: truyện/bài hát NGẪU NHIÊN, thời tiết theo VỊ TRÍ THẬT của bé
+  const quickPrompts = [
+    {
+      icon: "🌦️",
+      label: city ? `Thời tiết tại ${city}` : "Xem thời tiết",
+      text: city
+        ? `Bibo ơi, thời tiết ở ${city} hôm nay thế nào?`
+        : "Bibo ơi, thời tiết hôm nay thế nào?",
+      mood: null,
+    },
+    {
+      icon: "📖",
+      label: `Kể chuyện: ${storyPick}`,
+      text: `Bibo kể cho bé nghe chuyện ${storyPick} nhé!`,
+      mood: "story",
+    },
+    {
+      icon: "🎵",
+      label: `Hát bài: ${songPick}`,
+      text: `Bibo hát bài ${songPick} cho bé nghe đi!`,
+      mood: "song",
+    },
+    {
+      icon: "💡",
+      label: "Đố vui thông minh",
+      text: "Bibo đố bé một câu đố vui thật thông minh đi!",
+      mood: null,
+    },
+  ];
+
   const handleQuickPrompt = useCallback(
     (prompt) => {
       pendingMoodRef.current = prompt.mood; // "song" -> Bibo nhảy múa khi hát
       sendMessage(prompt.text);
+      // Đổi truyện/bài hát mới cho lần gợi ý sau (luôn mới mẻ với bé)
+      if (prompt.mood === "story") setStoryPick(randomOf(STORY_POOL));
+      if (prompt.mood === "song") setSongPick(randomOf(SONG_POOL));
     },
     [sendMessage],
   );
@@ -431,7 +511,7 @@ export default function App() {
           className="chat-scroll flex w-full max-w-3xl justify-start gap-2 overflow-x-auto pb-0.5 sm:justify-center"
           aria-label="Gợi ý nhanh cho bé"
         >
-          {QUICK_PROMPTS.map((prompt) => (
+          {quickPrompts.map((prompt) => (
             <button
               key={prompt.label}
               type="button"

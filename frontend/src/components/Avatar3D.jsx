@@ -14,7 +14,7 @@
 
 import { Component, Suspense, useMemo, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
+import { Environment, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, MathUtils, SRGBColorSpace, Vector3 } from "three";
 import { getMouthLevel } from "../utils/audioAnalyzer";
 
@@ -96,7 +96,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       // Khung xương: vỗ 2 cánh liên tục rất vui mắt + đầu nhún theo nhịp
       const rest = restPoseRef.current;
       if (bones && rest) {
-        const wingFlap = Math.sin(t * 9) * 0.55;
+        const wingFlap = Math.sin(t * 12) * 0.6;
         if (bones.wingL && rest.wingL) bones.wingL.rotation.z = rest.wingL.z + wingFlap;
         if (bones.wingR && rest.wingR) bones.wingR.rotation.z = rest.wingR.z - wingFlap;
         if (bones.head && rest.head) {
@@ -181,9 +181,13 @@ function useProceduralMotion(bodyRef, status, options = {}) {
         bones.head.rotation.z = MathUtils.damp(bones.head.rotation.z, headTargetZ, 5, delta);
       }
 
-      // CÁNH: idle lắc lư nhẹ, speaking đập cánh nhẹ nhàng theo biên độ giọng nói
+      // CÁNH: idle lắc lư nhẹ; speaking vẫy nhịp nhàng theo nhịp âm thanh (sin(t*12))
       const wingFlap =
-        status === "speaking" ? voice * 0.7 : Math.sin(t * 2.2) * 0.08;
+        status === "speaking"
+          ? Math.sin(t * 12) * (0.22 + voice * 0.55)
+          : status === "storytelling"
+            ? Math.sin(t * 1.8) * 0.07
+            : Math.sin(t * 2.2) * 0.08;
       if (bones.wingL && rest.wingL) {
         bones.wingL.rotation.z = rest.wingL.z + wingFlap;
       }
@@ -211,16 +215,8 @@ function GlbBibo({ status }) {
   const { scene } = useGLTF(MODEL_URL);
   const bodyRef = useRef();
 
-  // Tìm các khớp xương quan trọng theo tên (đã khảo sát cấu trúc file bibo.glb)
-  const bones = useMemo(
-    () => ({
-      head: scene.getObjectByName("Bone_013"), // cổ/đầu trên cùng
-      wingL: scene.getObjectByName("Bone_016"), // cánh bên trái (x âm)
-      wingR: scene.getObjectByName("Bone_019"), // cánh bên phải (x dương)
-      tail: scene.getObjectByName("Bone_005"), // đuôi phía sau
-    }),
-    [scene],
-  );
+  // Quét tự động toàn bộ cây xương để tìm đầu / 2 cánh / đuôi / thân
+  const bones = useMemo(() => scanRigBones(scene), [scene]);
 
   // "Đánh thức" material để giữ nguyên màu vàng kem gốc + đo Box3 để CENTER + SCALE
   const normalization = useMemo(() => {
@@ -540,25 +536,8 @@ export default function Avatar3D({ status = "idle" }) {
           </Suspense>
         </GlbErrorBoundary>
 
-        {/* BỤC SÂN KHẤU tròn phát sáng nhẹ dưới chân Bibo */}
-        <mesh position={[0, -1.34, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <circleGeometry args={[1.55, 48]} />
-          <meshBasicMaterial color="#ffd166" transparent opacity={0.28} />
-        </mesh>
-        <mesh position={[0, -1.335, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-          <ringGeometry args={[1.55, 1.78, 48]} />
-          <meshBasicMaterial color="#fbbf24" transparent opacity={0.5} />
-        </mesh>
-
-        {/* Đổ bóng mềm dưới chân — tạo cảm giác chân thực, mềm mại */}
-        <ContactShadows
-          position={[0, -1.37, 0]}
-          opacity={0.4}
-          scale={5}
-          blur={2.4}
-          far={3}
-          color="#d97706"
-        />
+        {/* KHÔNG có sàn/bục đứng: Bibo lơ lửng tự nhiên giữa màn hình,
+            đúng chất video call face-to-face với bé */}
 
         {/* Khóa góc quay để bé không xoay lộn ngược nhân vật */}
         <OrbitControls

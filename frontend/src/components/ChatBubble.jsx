@@ -38,12 +38,12 @@ export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
         </div>
 
         <div
-          className={`rounded-3xl px-5 py-3 text-lg leading-relaxed shadow-md ${
+          className={`rounded-3xl px-5 py-3 text-lg leading-relaxed shadow-md backdrop-blur-sm sm:text-xl ${
             isUser
-              ? "rounded-br-md bg-sky-400 text-white"
+              ? "rounded-br-md bg-sky-400/90 text-white"
               : message.isError
-                ? "rounded-bl-md border-2 border-rose-300 bg-rose-50 text-rose-700"
-                : "rounded-bl-md border-2 border-amber-300 bg-white text-slate-700"
+                ? "rounded-bl-md border-2 border-rose-300 bg-rose-50/85 text-rose-700"
+                : "rounded-bl-md border-2 border-amber-300/80 bg-white/75 text-slate-700"
           }`}
         >
           {/* Nội dung tin nhắn (giữ nguyên xuống dòng) */}
