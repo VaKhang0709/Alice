@@ -25,13 +25,13 @@ const VOICE_OPTIONS = [
   {
     id: "vi-VN-HoaiMyNeural",
     label: "Chị Bibo",
-    icon: "👩",
+    icon: "👧",
     hint: "Giọng trong trẻo, vui vẻ",
   },
   {
     id: "vi-VN-NamMinhNeural",
     label: "Anh Bibo",
-    icon: "🧑",
+    icon: "👦",
     hint: "Giọng ấm áp, hợp kể chuyện cổ tích",
   },
 ];
@@ -104,15 +104,19 @@ export default function App() {
   }, []);
 
   // CỨU CÁNH: khi Backend không trả audio (edge-tts timeout), đọc bằng giọng
-  // trình duyệt (Web Speech API) — Bibo luôn phát ra tiếng nói, không bao giờ câm
-  const speakFallbackReply = useCallback((text) => {
-    const utterance = speakBrowserVoice(text);
-    if (!utterance) return;
-    setIsSpeaking(true);
-    const handleDone = () => setIsSpeaking(false);
-    utterance.onend = handleDone;
-    utterance.onerror = handleDone;
-  }, []);
+  // trình duyệt (Web Speech API) — Bibo luôn phát ra tiếng nói, không bao giờ câm.
+  // pitch/rate tự đổi theo giọng bé chọn: Chị Bibo trong trẻo / Anh Bibo trầm ấm.
+  const speakFallbackReply = useCallback(
+    (text) => {
+      const utterance = speakBrowserVoice(text, voice);
+      if (!utterance) return;
+      setIsSpeaking(true);
+      const handleDone = () => setIsSpeaking(false);
+      utterance.onend = handleDone;
+      utterance.onerror = handleDone;
+    },
+    [voice],
+  );
 
   // Bibo nhảy mừng xoay vòng khi câu trả lời chứa lời chúc mừng / khen ngợi
   const triggerCelebration = useCallback((replyText) => {
@@ -264,159 +268,146 @@ export default function App() {
     setMessages([WELCOME_MESSAGE]);
   }, [sessionId]);
 
-  // ------------------------- GIAO DIỆN -------------------------
+  // ------------------------- GIAO DIỆN FACE-TO-FACE -------------------------
   // Trạng thái cho nhân vật 3D: nhảy mừng ưu tiên cao nhất, rồi tới lip-sync nói
   const avatarStatus = isCelebrating ? "celebrate" : isSpeaking ? "speaking" : status;
 
   return (
-    <div className="flex h-dvh flex-col bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
-      {/* Thanh tiêu đề rực rỡ + bộ chọn giọng đọc */}
-      <header className="shrink-0 bg-gradient-to-r from-amber-300 via-orange-300 to-pink-300 shadow-lg">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <span
-              className="float-slow flex h-14 w-14 items-center justify-center rounded-full bg-white text-4xl shadow-md"
-              aria-hidden="true"
-            >
-              🐥
-            </span>
-            <div>
-              <h1 className="text-2xl font-extrabold text-white drop-shadow-md sm:text-3xl">
-                Bibo
-              </h1>
-              <p className="text-sm font-semibold text-white/90 sm:text-base">
-                Bạn đồng hành học tập vui vẻ của bé
-              </p>
-            </div>
-          </div>
+    <div className="relative h-dvh w-full overflow-hidden bg-gradient-to-b from-sky-200 via-amber-50 to-pink-100">
+      {/* CANVAS 3D TRỌN MÀN HÌNH — góc nhìn trực diện như gọi FaceTime với Bibo */}
+      <div className="absolute inset-0" aria-label="Nhân vật Bibo">
+        <Avatar3D status={avatarStatus} />
+      </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Bộ chọn giọng đọc: Chị Bibo / Anh Bibo */}
-            <div
-              className="flex items-center gap-1 rounded-full bg-white/80 p-1 shadow-md"
-              role="group"
-              aria-label="Chọn giọng đọc của Bibo"
-            >
-              {VOICE_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  onClick={() => setVoice(option.id)}
-                  title={option.hint}
-                  aria-pressed={voice === option.id}
-                  className={`flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-sm font-bold transition-all sm:text-base ${
-                    voice === option.id
-                      ? "bg-amber-400 text-white shadow"
-                      : "text-slate-500 hover:bg-amber-100 active:scale-95"
-                  }`}
-                >
-                  <span aria-hidden="true">{option.icon}</span> {option.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={handleNewChat}
-              className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/90 px-4 py-2 text-sm font-bold text-orange-500 shadow-md transition-all hover:scale-105 hover:bg-white active:scale-95 sm:text-base"
-              aria-label="Bắt đầu cuộc trò chuyện mới"
-            >
-              <RefreshCw size={18} strokeWidth={2.5} aria-hidden="true" /> Chơi lại từ đầu
-            </button>
+      {/* Header nổi: logo Bibo + nút chơi lại */}
+      <header className="absolute inset-x-0 top-0 z-20 flex items-start justify-between px-4 py-3">
+        <div className="flex items-center gap-2 rounded-full bg-white/80 py-2 pr-5 pl-3 shadow-lg backdrop-blur">
+          <span className="float-slow text-3xl" aria-hidden="true">
+            🐥
+          </span>
+          <div>
+            <h1 className="text-xl leading-tight font-extrabold text-amber-500">Bibo</h1>
+            <p className="text-xs leading-tight font-semibold text-slate-500">
+              Bạn đồng hành của bé
+            </p>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={handleNewChat}
+          className="flex cursor-pointer items-center gap-1.5 rounded-full bg-white/90 px-4 py-2 text-sm font-bold text-orange-500 shadow-lg transition-all hover:scale-105 hover:bg-white active:scale-95 sm:text-base"
+          aria-label="Bắt đầu cuộc trò chuyện mới"
+        >
+          <RefreshCw size={18} strokeWidth={2.5} aria-hidden="true" /> Chơi lại từ đầu
+        </button>
       </header>
 
-      {/* Bố cục SPLIT-SCREEN: trái = avatar cố định, phải = chat cuộn tự do */}
-      <main className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col gap-4 px-4 lg:flex-row">
-        {/* CỘT TRÁI (~42%): khung avatar 3D lớn, CỐ ĐỊNH — không bao giờ bị cuộn mất */}
-        <section
-          className="mt-4 h-52 shrink-0 overflow-hidden rounded-3xl border-4 border-amber-200 bg-gradient-to-b from-sky-100 via-white to-amber-50 shadow-lg sm:h-64 lg:sticky lg:top-4 lg:h-[calc(100dvh-8rem)] lg:w-[42%] lg:self-start"
-          aria-label="Nhân vật Bibo"
-        >
-          <Avatar3D status={avatarStatus} />
-        </section>
+      {/* SUBTITLE / POP-UP: bong bóng hội thoại nổi cạnh Bibo, tự focus câu mới nhất */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-44 z-10 flex justify-center sm:bottom-40">
+        <div className="chat-scroll pointer-events-auto flex max-h-[36dvh] w-full max-w-2xl flex-col gap-2.5 overflow-y-auto px-4 py-2 [mask-image:linear-gradient(to_bottom,transparent,black_2.5rem)]">
+          {messages.map((message) => (
+            <ChatBubble
+              key={message.id}
+              message={message}
+              onReplayAudio={playVoiceReply}
+              onReplayText={speakFallbackReply}
+            />
+          ))}
 
-        {/* CỘT PHẢI: khung chat cuộn tự do + thanh nhập liệu + micro ở dưới cùng */}
-        <section className="flex min-h-0 flex-1 flex-col">
-          {/* Khung hội thoại */}
-          <div className="chat-scroll mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pb-4 pr-1">
-            {messages.map((message) => (
-              <ChatBubble
-                key={message.id}
-                message={message}
-                onReplayAudio={playVoiceReply}
-                onReplayText={speakFallbackReply}
-              />
-            ))}
-
-            {/* Bong bóng chờ khi Bibo đang suy nghĩ */}
-            {status === "thinking" && (
-              <div className="bubble-in flex justify-start">
-                <div className="flex items-end gap-2">
-                  <span
-                    className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-300 text-2xl shadow-md"
-                    aria-hidden="true"
-                  >
-                    🐥
-                  </span>
-                  <div className="flex items-center gap-1.5 rounded-3xl rounded-bl-md border-2 border-amber-300 bg-white px-5 py-4 shadow-md">
-                    {[0, 1, 2].map((index) => (
-                      <span
-                        key={index}
-                        className="dot-bounce inline-block h-2.5 w-2.5 rounded-full bg-amber-400"
-                        style={{ animationDelay: `${index * 0.18}s` }}
-                      />
-                    ))}
-                  </div>
+          {/* Bong bóng chờ khi Bibo đang suy nghĩ */}
+          {status === "thinking" && (
+            <div className="bubble-in flex justify-start">
+              <div className="flex items-end gap-2">
+                <span
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-300 text-2xl shadow-md"
+                  aria-hidden="true"
+                >
+                  🐥
+                </span>
+                <div className="flex items-center gap-1.5 rounded-3xl rounded-bl-md border-2 border-amber-300 bg-white/95 px-5 py-4 shadow-md">
+                  {[0, 1, 2].map((index) => (
+                    <span
+                      key={index}
+                      className="dot-bounce inline-block h-2.5 w-2.5 rounded-full bg-amber-400"
+                      style={{ animationDelay: `${index * 0.18}s` }}
+                    />
+                  ))}
                 </div>
               </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          {/* Thanh điều khiển: micro to tròn + trạng thái + ô gõ chữ */}
-          <div className="shrink-0 rounded-t-3xl border-t-4 border-amber-200 bg-white/80 px-2 py-3 backdrop-blur">
-            <div className="flex flex-col items-center gap-2">
-              <MicButton
-                isListening={status === "listening"}
-                disabled={status === "thinking"}
-                onClick={handleMicClick}
-              />
-
-              <StatusIndicator status={status} speechSupported={speechSupported} />
-
-              {/* Ô nhập văn bản cho phụ huynh hoặc bé khi cần gõ phím */}
-              <form
-                className="flex w-full items-center gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  sendMessage(inputText);
-                }}
-              >
-                <input
-                  type="text"
-                  value={inputText}
-                  onChange={(event) => setInputText(event.target.value)}
-                  placeholder="Gõ câu hỏi cho Bibo ở đây nhé bé..."
-                  maxLength={1000}
-                  className="h-12 flex-1 rounded-full border-2 border-amber-300 bg-white px-5 text-lg text-slate-700 shadow-inner placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
-                  aria-label="Ô nhập câu hỏi cho Bibo"
-                />
-                <button
-                  type="submit"
-                  disabled={!inputText.trim() || status === "thinking"}
-                  className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40 sm:w-auto sm:px-5"
-                  aria-label="Gửi câu hỏi"
-                >
-                  <Send size={22} strokeWidth={2.5} aria-hidden="true" />
-                  <span className="ml-1.5 hidden font-bold sm:inline">Gửi</span>
-                </button>
-              </form>
             </div>
+          )}
+          <div ref={chatEndRef} />
+        </div>
+      </div>
+
+      {/* FLOATING BOTTOM BAR: dòng trạng thái + thanh điều khiển nổi */}
+      <footer className="absolute inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
+        <StatusIndicator status={status} speechSupported={speechSupported} />
+
+        <div className="flex w-full max-w-3xl items-end gap-2 rounded-[2rem] bg-white/85 p-2 pl-3 shadow-2xl backdrop-blur">
+          {/* Ô nhập chữ bo tròn + nút gửi nằm gọn bên trong */}
+          <form
+            className="flex min-w-0 flex-1 items-center gap-2 pb-1"
+            onSubmit={(event) => {
+              event.preventDefault();
+              sendMessage(inputText);
+            }}
+          >
+            <input
+              type="text"
+              value={inputText}
+              onChange={(event) => setInputText(event.target.value)}
+              placeholder="Gõ câu hỏi cho Bibo ở đây nhé bé..."
+              maxLength={1000}
+              className="h-12 min-w-0 flex-1 rounded-full border-2 border-amber-300 bg-white px-5 text-lg text-slate-700 shadow-inner placeholder:text-slate-400 focus:border-sky-400 focus:outline-none"
+              aria-label="Ô nhập câu hỏi cho Bibo"
+            />
+            <button
+              type="submit"
+              disabled={!inputText.trim() || status === "thinking"}
+              className="flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-full bg-gradient-to-br from-sky-400 to-blue-500 text-white shadow-md transition-all hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label="Gửi câu hỏi"
+            >
+              <Send size={22} strokeWidth={2.5} aria-hidden="true" />
+            </button>
+          </form>
+
+          {/* NÚT MICRO TO TRÒN ẤN TƯỢNG ở giữa thanh điều khiển */}
+          <div className="-mt-10 shrink-0">
+            <MicButton
+              isListening={status === "listening"}
+              disabled={status === "thinking"}
+              onClick={handleMicClick}
+            />
           </div>
-        </section>
-      </main>
+
+          {/* 2 nút chuyển giọng nói: Chị Bibo / Anh Bibo */}
+          <div
+            className="flex shrink-0 items-center gap-1 self-center rounded-full bg-amber-100/80 p-1"
+            role="group"
+            aria-label="Chọn giọng đọc của Bibo"
+          >
+            {VOICE_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setVoice(option.id)}
+                title={option.hint}
+                aria-pressed={voice === option.id}
+                className={`flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1.5 text-sm font-bold whitespace-nowrap transition-all ${
+                  voice === option.id
+                    ? "bg-amber-400 text-white shadow"
+                    : "text-slate-500 hover:bg-amber-200/70 active:scale-95"
+                }`}
+              >
+                <span aria-hidden="true">{option.icon}</span>
+                <span className="hidden sm:inline">{option.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

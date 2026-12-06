@@ -85,6 +85,12 @@ export function normalizeForSpeech(text) {
   return normalized.replace(/\s+/g, " ").trim();
 }
 
+// Thông số giọng trình duyệt tương ứng với 2 nhân cách giọng của Bibo
+const BROWSER_VOICE_PROFILES = {
+  "vi-VN-HoaiMyNeural": { pitch: 1.15, rate: 1.0 }, // Chị Bibo: giọng trong trẻo, vui vẻ
+  "vi-VN-NamMinhNeural": { pitch: 0.75, rate: 0.95 }, // Anh Bibo: hạ trầm thành giọng nam kể chuyện
+};
+
 /**
  * CỨU CÁNH KHI edge-tts THẤT BẠI: đọc câu trả lời bằng Web Speech API của
  * chính trình duyệt (không cần mạng tới Microsoft), đảm bảo Bibo luôn "có tiếng".
@@ -93,17 +99,20 @@ export function normalizeForSpeech(text) {
  * biên độ thật — Avatar3D sẽ tự GIẢ LẬP nhịp ríu rít khi đang speaking.
  *
  * @param {string} text - Câu trả lời cần đọc
+ * @param {string} voiceId - Mã giọng bé đang chọn ("vi-VN-HoaiMyNeural" / "vi-VN-NamMinhNeural")
  * @returns {SpeechSynthesisUtterance|null} utterance để App gắn onend/onerror
  */
-export function speakBrowserVoice(text) {
+export function speakBrowserVoice(text, voiceId) {
   if (!("speechSynthesis" in window) || !text) return null;
   const cleanText = normalizeForSpeech(text); // Lọc chữ kiểu & emoji trước khi đọc
   if (!cleanText) return null;
   window.speechSynthesis.cancel(); // Dừng mọi câu đang đọc dở
+  const profile =
+    BROWSER_VOICE_PROFILES[voiceId] || BROWSER_VOICE_PROFILES["vi-VN-HoaiMyNeural"];
   const utterance = new SpeechSynthesisUtterance(cleanText);
   utterance.lang = "vi-VN"; // Giọng tiếng Việt của trình duyệt
-  utterance.rate = 1.0;
-  utterance.pitch = 1.15; // Hơi cao một chút cho giọng trẻ trung, dễ thương
+  utterance.rate = profile.rate;
+  utterance.pitch = profile.pitch;
   window.speechSynthesis.speak(utterance);
   return utterance;
 }

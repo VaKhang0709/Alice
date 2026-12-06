@@ -1,42 +1,61 @@
 /**
- * Avatar3D.jsx - Nhân vật Bibo 3D với animation thủ tục (procedural animation).
+ * Avatar3D.jsx - Nhân vật Bibo 3D "face-to-face" với khung xương thật (SkinnedMesh).
  *
- * Ưu tiên nạp model thật từ `frontend/public/models/little_chick.glb` (qua useGLTF).
- * Vì model .glb KHÔNG có rig xương, toàn bộ chuyển động được tạo bằng code
- * trong useFrame (lơ lửng, thở, nghiêng đầu, nhún nhảy squash & stretch theo âm thanh).
+ * Model chính: `frontend/public/models/bibo.glb` (đã rig 20 khớp xương SmartRig).
+ * Model KHÔNG có animation clip sẵn nên mọi chuyển động được tạo bằng code trong
+ * useFrame, điều khiển CẢ khung xương lẫn toàn thân:
+ *   - Bone_013: cổ/đầu -> nhìn theo con trỏ chuột (state.pointer)
+ *   - Bone_016 / Bone_019: cánh trái / cánh phải -> vỗ cánh khi nói
+ *   - Bone_005: đuôi -> vẫy vui vẻ
  *
- * Nếu file .glb chưa tồn tại / lỗi nạp -> tự động dùng chú gà con dựng bằng
- * mesh cơ bản (BiboChick) làm fallback, app không bao giờ crash.
+ * Nếu file .glb thiếu/lỗi -> tự động dùng chú gà con dựng bằng mesh cơ bản
+ * (BiboChick) làm fallback, app không bao giờ crash.
  */
 
 import { Component, Suspense, useMemo, useRef } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
-import { ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
+import { Center, ContactShadows, Environment, OrbitControls, useGLTF } from "@react-three/drei";
 import { Box3, MathUtils, SRGBColorSpace, Vector3 } from "three";
 import { getMouthLevel } from "../utils/audioAnalyzer";
 
-const MODEL_URL = "/models/little_chick.glb";
+const MODEL_URL = "/models/bibo.glb";
 
 /**
  * Hook animation thủ tục DÙNG CHUNG cho cả model .glb lẫn gà con fallback.
  * Mọi chuyển động đều dùng MathUtils.damp nên mượt ở mọi tốc độ khung hình.
  *
  * @param {React.RefObject} bodyRef - ref của <group> gốc chứa nhân vật
- * @param {string} status - "idle" | "listening" | "thinking" | "speaking"
+ * @param {string} status - "idle" | "listening" | "thinking" | "speaking" | "celebrate"
+ * @param {object} options - { bones: {head, wingL, wingR, tail}, baseY: vị trí Y gốc }
  */
-function useProceduralMotion(bodyRef, status) {
+function useProceduralMotion(bodyRef, status, options = {}) {
+  const { bones = null, baseY = 0 } = options;
   const voiceLevelRef = useRef(0); // Biên độ giọng nói đã làm mượt
   const celebrateStartRef = useRef(null); // Mốc bắt đầu điệu nhảy ăn mừng
+  const restPoseRef = useRef(null); // Tư thế xoay GỐC của các khớp xương
 
   useFrame((state, delta) => {
     const t = state.clock.elapsedTime;
     const body = bodyRef.current;
     if (!body) return;
 
+    // Ghi nhớ tư thế gốc của khung xương đúng 1 lần (animation cộng dồn từ gốc này)
+    if (bones && !restPoseRef.current) {
+      const rest = {};
+      for (const [key, bone] of Object.entries(bones)) {
+        if (bone) rest[key] = bone.rotation.clone();
+      }
+      restPoseRef.current = rest;
+    }
+
     // ---------- HIỆU ỨNG THỞ: Scale Y phồng nhẹ, X/Z thu nhẹ (nhịp chậm) ----------
     const breathe = Math.sin(t * 2.2);
     let scaleY = 1 + breathe * 0.015;
     let scaleXZ = 1 - breathe * 0.01;
+
+    // Vị trí con trỏ chuột (chuẩn hóa -1 -> 1) để Bibo nhìn theo người dùng
+    const pointerX = state.pointer?.x ?? 0;
+    const pointerY = state.pointer?.y ?? 0;
 
     // ---------- CELEBRATE (vui vẻ): xoay trọn 360 độ + nhảy vút lên rồi đáp xuống ----------
     if (status === "celebrate") {
@@ -47,7 +66,7 @@ function useProceduralMotion(bodyRef, status) {
       body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
       body.rotation.z = MathUtils.damp(body.rotation.z, 0, 8, delta);
       body.rotation.y = progress * Math.PI * 2; // quay đúng 1 vòng 360 độ
-      body.position.y = Math.sin(t * 2) * 0.05 - 0.05 + hop * 0.85; // nhảy vút lên cao
+      body.position.y = baseY + hop * 0.85; // nhảy vút lên cao
 
       scaleY += hop * 0.06; // hơi duỗi dọc khi bật lên
       scaleXZ -= hop * 0.04;
@@ -60,19 +79,19 @@ function useProceduralMotion(bodyRef, status) {
       body.rotation.y = Math.atan2(Math.sin(body.rotation.y), Math.cos(body.rotation.y));
     }
 
-    // ---------- IDLE: bập bênh lơ lửng nhẹ nhàng + hơi nghiêng lắc lư ----------
+    // ---------- IDLE: bập bênh lơ lửng theo nhịp thở + thân hơi xoay theo chuột ----------
     const floatY = Math.sin(t * 2) * 0.05; // Lơ lửng theo nhịp sin
     let targetRotX = 0;
-    let targetRotY = Math.sin(t * 0.7) * 0.07;
+    let targetRotY = Math.sin(t * 0.7) * 0.07 + pointerX * 0.15;
     let targetRotZ = Math.sin(t * 1.5) * 0.03; // Nghiêng nhẹ qua lại cho sinh động
-    let targetY = floatY;
+    let targetY = baseY + floatY;
 
-    // ---------- LISTENING: nghiêng đầu về phía trước, nhìn thẳng vào camera ----------
+    // ---------- LISTENING: nghiêng đầu về phía trước, nhìn thẳng vào bé ----------
     if (status === "listening") {
       targetRotX = 0.16;
-      targetRotY = Math.sin(t * 1.1) * 0.03;
+      targetRotY = pointerX * 0.3; // Quay mặt theo đúng vị trí bé đang ngồi
       targetRotZ = 0;
-      targetY = floatY + 0.04; // Rướn nhẹ lên như đang chăm chú nghe
+      targetY = baseY + floatY + 0.04; // Rướn nhẹ lên như đang chăm chú nghe
     }
 
     // ---------- THINKING: nghiêng đầu sang một bên + xoay nhẹ đăm chiêu ----------
@@ -85,16 +104,14 @@ function useProceduralMotion(bodyRef, status) {
     body.rotation.x = MathUtils.damp(body.rotation.x, targetRotX, 4, delta);
     body.rotation.y = MathUtils.damp(body.rotation.y, targetRotY, 4, delta);
     body.rotation.z = MathUtils.damp(body.rotation.z, targetRotZ, 4, delta);
-    body.position.y = MathUtils.damp(body.position.y, targetY - 0.05, 5, delta);
+    body.position.y = MathUtils.damp(body.position.y, targetY, 5, delta);
 
     // ---------- SPEAKING: nhún nhảy + Squash & Stretch theo biên độ giọng nói ----------
-    // (Lip-sync thay thế cho model không có rig: cả người nhép theo nhịp ríu rít)
     let targetVoice = status === "speaking" ? getMouthLevel() : 0;
     if (status === "speaking" && targetVoice < 0.05) {
       // Khi Bibo đọc bằng giọng trình duyệt (Web Speech API) thì AnalyserNode không
-      // đo được biên độ -> GIẢ LẬP nhịp nói để chú gà vẫn ríu rít nảy tưng bừng
-      targetVoice =
-        Math.abs(Math.sin(t * 11)) * (0.55 + 0.45 * Math.sin(t * 3.7)) * 0.85;
+      // đo được biên độ -> GIẢ LẬP nhịp nói để Bibo vẫn ríu rít nảy tưng bừng
+      targetVoice = Math.abs(Math.sin(t * 11)) * (0.55 + 0.45 * Math.sin(t * 3.7)) * 0.85;
     }
     voiceLevelRef.current = Math.max(targetVoice, voiceLevelRef.current * 0.72);
     const voice = voiceLevelRef.current;
@@ -105,24 +122,61 @@ function useProceduralMotion(bodyRef, status) {
     }
 
     body.scale.set(scaleXZ, scaleY, scaleXZ);
+
+    // ---------- ĐIỀU KHIỂN KHUNG XƯƠNG (chỉ model rigged, fallback bỏ qua) ----------
+    const rest = restPoseRef.current;
+    if (bones && rest) {
+      // ĐẦU nhìn theo con trỏ chuột: cảm giác Bibo đang nhìn thẳng vào bé
+      if (bones.head && rest.head) {
+        const headTargetY = rest.head.y + pointerX * 0.5;
+        const headTargetX = rest.head.x - pointerY * 0.3;
+        bones.head.rotation.y = MathUtils.damp(bones.head.rotation.y, headTargetY, 6, delta);
+        bones.head.rotation.x = MathUtils.damp(bones.head.rotation.x, headTargetX, 6, delta);
+      }
+
+      // CÁNH: idle lắc lư nhẹ, speaking vỗ cánh vui nhộn theo biên độ giọng nói
+      const wingFlap = status === "speaking" ? voice * 0.7 : Math.sin(t * 2.2) * 0.08;
+      if (bones.wingL && rest.wingL) {
+        bones.wingL.rotation.z = rest.wingL.z + wingFlap;
+      }
+      if (bones.wingR && rest.wingR) {
+        bones.wingR.rotation.z = rest.wingR.z - wingFlap;
+      }
+
+      // ĐUÔI: vẫy nhanh khi nói chuyện, lắc nhẹ lúc rảnh
+      if (bones.tail && rest.tail) {
+        bones.tail.rotation.y =
+          rest.tail.y +
+          (status === "speaking" ? Math.sin(t * 9) * voice * 0.35 : Math.sin(t * 1.6) * 0.06);
+      }
+    }
   });
 
   return voiceLevelRef;
 }
 
 /**
- * Model .glb thật của Bibo: tự động CENTER + SCALE vừa khung nhìn.
- * (Ném lỗi khi file thiếu -> GlbErrorBoundary bên dưới sẽ bắt và dùng fallback.)
+ * Model .glb rigged của Bibo: bọc <Center top> để đỉnh đầu neo đúng vị trí,
+ * tự SCALE vừa khung nhìn, chuẩn hóa màu sRGB (chống xám) cho mọi material.
  */
 function GlbBibo({ status }) {
   const { scene } = useGLTF(MODEL_URL);
   const bodyRef = useRef();
 
-  // Đo bounding box 1 lần để chuẩn hóa kích thước & vị trí model,
-  // đồng thời "đánh thức" material để texture hiển thị đúng màu (chống model bị xám)
-  const normalization = useMemo(() => {
+  // Tìm các khớp xương quan trọng theo tên (đã khảo sát cấu trúc file bibo.glb)
+  const bones = useMemo(
+    () => ({
+      head: scene.getObjectByName("Bone_013"), // cổ/đầu trên cùng
+      wingL: scene.getObjectByName("Bone_016"), // cánh bên trái (x âm)
+      wingR: scene.getObjectByName("Bone_019"), // cánh bên phải (x dương)
+      tail: scene.getObjectByName("Bone_005"), // đuôi phía sau
+    }),
+    [scene],
+  );
+
+  // "Đánh thức" material để giữ nguyên màu vàng kem gốc + đo kích thước để scale
+  const modelScale = useMemo(() => {
     scene.traverse((object3d) => {
-      // Chỉ đụng vào mesh có material, và KHÔNG ghi đè màu/texture gốc của model
       if (object3d.isMesh && object3d.material) {
         const materials = Array.isArray(object3d.material)
           ? object3d.material
@@ -133,7 +187,7 @@ function GlbBibo({ status }) {
             material.map.colorSpace = SRGBColorSpace;
             material.map.needsUpdate = true;
           }
-          // Bắt three.js nạp lại shader với texture/màu gốc -> hết tình trạng xám xịt
+          // KHÔNG ghi đè màu/texture gốc của model, chỉ nạp lại shader
           material.needsUpdate = true;
         });
       }
@@ -141,26 +195,20 @@ function GlbBibo({ status }) {
 
     const box = new Box3().setFromObject(scene);
     const size = box.getSize(new Vector3());
-    const center = box.getCenter(new Vector3());
-    // Đưa chiều cao model về ~2.1 đơn vị thế giới cho vừa khung camera
-    const scale = 2.1 / (size.y || 1);
-    return { scale, center, minY: box.min.y };
+    // Đưa chiều cao model về ~2.2 đơn vị thế giới cho vừa khung camera face-to-face
+    return 2.2 / (size.y || 1);
   }, [scene]);
 
-  useProceduralMotion(bodyRef, status);
+  useProceduralMotion(bodyRef, status, { bones, baseY: 1.15 });
 
   return (
-    <group ref={bodyRef}>
-      <group
-        scale={normalization.scale}
-        position={[
-          -normalization.center.x * normalization.scale, // Căn giữa trục X
-          -normalization.minY * normalization.scale - 1.15, // Đặt chân chạm "sàn" ảo
-          -normalization.center.z * normalization.scale, // Căn giữa trục Z
-        ]}
-      >
-        <primitive object={scene} />
-      </group>
+    // Đỉnh đầu Bibo neo tại y=1.15; thân buông xuống -> chân chạm đúng "sàn" ảo
+    <group ref={bodyRef} position={[0, 1.15, 0]}>
+      <Center top>
+        <group scale={modelScale}>
+          <primitive object={scene} />
+        </group>
+      </Center>
     </group>
   );
 }
@@ -334,7 +382,7 @@ class GlbErrorBoundary extends Component {
 
   componentDidCatch(error) {
     console.info(
-      "Không nạp được /models/little_chick.glb -> dùng gà con dựng bằng code làm fallback.",
+      "Không nạp được /models/bibo.glb -> dùng gà con dựng bằng code làm fallback.",
       error,
     );
   }
@@ -396,8 +444,8 @@ class EnvironmentFallback extends Component {
 }
 
 /**
- * Khung Canvas 3D chính của Bibo.
- * Props: status = "idle" | "listening" | "thinking" | "speaking"
+ * Khung Canvas 3D face-to-face chính của Bibo.
+ * Props: status = "idle" | "listening" | "thinking" | "speaking" | "celebrate"
  */
 export default function Avatar3D({ status = "idle" }) {
   return (
@@ -405,7 +453,7 @@ export default function Avatar3D({ status = "idle" }) {
       <Canvas
         // Giới hạn pixel ratio để giữ 60 FPS trên máy phổ thông
         dpr={[1, 1.75]}
-        camera={{ position: [0, 0.35, 4.4], fov: 38 }}
+        camera={{ position: [0, 0.45, 3.8], fov: 40 }}
         gl={{ antialias: true, alpha: true }}
         // Bật không gian màu sRGB cho kết xuất -> giữ nguyên màu vàng óng gốc của model
         onCreated={(state) => {
@@ -413,21 +461,20 @@ export default function Avatar3D({ status = "idle" }) {
         }}
         aria-label="Nhân vật Bibo 3D"
       >
-        {/* Soft Studio Lighting: sáng đầy đủ, tông ấm để model glb không bị xám */}
-        <ambientLight intensity={1.5} color="#fff4e0" />
-        <hemisphereLight args={["#bfe3ff", "#ffe8c9", 0.45]} />
-        <directionalLight position={[5, 5, 5]} intensity={1.2} color="#fff1d6" />
-        <directionalLight position={[-3, 3, -3]} intensity={0.35} color="#ffe9d0" />
+        {/* Ánh sáng ấm áp dịu nhẹ: đủ sáng để model vàng kem, không cháy trắng */}
+        <ambientLight intensity={0.8} color="#fff4e0" />
+        <hemisphereLight args={["#bfe3ff", "#ffe8c9", 0.35]} />
+        <directionalLight position={[3, 5, 2]} intensity={1.2} color="#fff1d6" />
+        <directionalLight position={[-3, 2, -3]} intensity={0.3} color="#ffe9d0" />
 
-        {/* Ánh sáng môi trường "sunset": tạo phản chiếu tự nhiên, đầy màu sắc
-            lên bề mặt model glb (chính là chìa khóa chữa lỗi model bị xám) */}
+        {/* Ánh sáng môi trường "sunset": phản chiếu tự nhiên, giúp màu model tươi */}
         <EnvironmentFallback>
           <Suspense fallback={null}>
             <Environment preset="sunset" />
           </Suspense>
         </EnvironmentFallback>
 
-        {/* Ưu tiên model .glb thật; thiếu file thì dùng gà con dựng bằng code */}
+        {/* Ưu tiên model .glb rigged thật; thiếu file thì dùng gà con dựng bằng code */}
         <GlbErrorBoundary fallback={<BiboChick status={status} />}>
           <Suspense fallback={null}>
             <GlbBibo status={status} />
@@ -436,10 +483,10 @@ export default function Avatar3D({ status = "idle" }) {
 
         {/* Đổ bóng mềm dưới chân — tạo cảm giác chân thực, mềm mại */}
         <ContactShadows
-          position={[0, -1.3, 0]}
-          opacity={0.32}
-          scale={6.5}
-          blur={2.6}
+          position={[0, -1.15, 0]}
+          opacity={0.4}
+          scale={5}
+          blur={2.4}
           far={3}
           color="#d97706"
         />
