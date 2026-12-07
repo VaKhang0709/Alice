@@ -261,47 +261,86 @@ async def _synthesize_edge_chunk(
         await connector.close()
 
 
+async def _synthesize_chunk_safe(
+    sentence: str, voice: str, index: int
+) -> tuple[bytes, list[WordTiming], bool]:
+    """FAST-FAILOVER cho 1 chunk: timeout tối đa 3.5s.
+
+    Nếu chunk bị ConnectionClosedBeforeAudio (close code 1006) hoặc quá hạn,
+    BỎ QUA chunk đó ngay lập tức (trả failed=True) để các chunk khác vẫn phát —
+    tuyệt đối không để 1 WebSocket hỏng treo cả request tới 26 giây.
+    """
+    try:
+        audio, words = await asyncio.wait_for(
+            _synthesize_edge_chunk(sentence, voice),
+            timeout=TTS_TIMEOUT_SECONDS,  # 3.5s mỗi chunk
+        )
+        return audio, words, False
+    except Exception as exc:
+        logger.warning("Chunk %d lỗi, bỏ qua và tiếp tục: %r", index, exc)
+        print(f"DEBUG ERROR edge-tts chunk {index}: {exc!r}")
+        return b"", [], True
+
+
 async def _synthesize_with_edge_tts(
     speech_text: str, voice: str
 ) -> tuple[str, list[WordTiming]]:
-    """Tổng hợp toàn bộ văn bản bằng edge-tts (tách câu song song nếu dài).
+    """Tổng hợp toàn bộ văn bản bằng edge-tts (tách câu SONG SONG, mỗi câu 1 WebSocket).
 
-    Trả về (data URL MP3 Base64, danh sách mốc từ đã ghép theo đúng trình tự audio).
-    Với nhiều câu song song: mốc từ của câu sau được dịch theo thời lượng audio
-    của các câu trước (MP3 CBR 48kbps -> 6 bytes/ms).
+    - Lỗi 1006 xảy ra khi nhồi văn bản quá dài vào 1 WebSocket đơn lẻ -> mỗi câu
+      (≤140 ký tự) dùng 1 kết nối riêng, tổng hợp song song -> độ trễ ~1-2s.
+    - Chunk nào hỏng thì bỏ qua, ghép các chunk còn lại (pure binary concatenation
+      bằng bytes join — MP3 frame-based nên ghép vẫn phát mượt, không cần pydub).
+    - Mốc từ (word timings) cộng dồn theo thời lượng audio các chunk THÀNH CÔNG
+      trước đó (MP3 CBR 48kbps -> 6 bytes/ms).
+
+    Trả về (data URL MP3 Base64, danh sách WordTiming). Raise nếu TẤT CẢ chunk hỏng.
     """
     chunks = split_into_sentences(speech_text)
+    logger.info("edge-tts: tách %d câu, tổng hợp song song (giọng %s)", len(chunks), voice)
 
-    if len(chunks) == 1:
-        audio_bytes, words = await asyncio.wait_for(
-            _synthesize_edge_chunk(chunks[0], voice),
-            timeout=TTS_TIMEOUT_SECONDS,
-        )
-    else:
-        # Truyện dài: tổng hợp SONG SONG từng câu -> ghép lại theo đúng thứ tự.
-        logger.info(
-            "edge-tts: tách %d câu, tổng hợp song song (giọng %s)", len(chunks), voice
-        )
-        results = await asyncio.wait_for(
-            asyncio.gather(*(_synthesize_edge_chunk(chunk, voice) for chunk in chunks)),
-            timeout=TTS_LONG_TIMEOUT_SECONDS,
-        )
-        audio_bytes = b"".join(chunk_audio for chunk_audio, _ in results)
-        # Ghép mốc từ: dịch mốc thời gian của câu sau theo thời lượng audio trước đó
-        words = []
-        cumulative_ms = 0.0
-        for chunk_audio, chunk_words in results:
-            for word in chunk_words:
-                words.append(
-                    WordTiming(
-                        word=word["word"],
-                        start_ms=round(word["start_ms"] + cumulative_ms, 1),
-                        duration_ms=word["duration_ms"],
-                    )
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            *(
+                _synthesize_chunk_safe(chunk, voice, index)
+                for index, chunk in enumerate(chunks)
+            )
+        ),
+        timeout=TTS_LONG_TIMEOUT_SECONDS,
+    )
+
+    # Ghép các chunk THÀNH CÔNG theo đúng thứ tự câu (pure binary concat)
+    audio_bytes = bytearray()
+    words: list[WordTiming] = []
+    cumulative_ms = 0.0
+    failed_count = 0
+    for chunk_audio, chunk_words, failed in results:
+        if failed or not chunk_audio:
+            failed_count += 1
+            continue
+        audio_bytes.extend(chunk_audio)
+        for word in chunk_words:
+            words.append(
+                WordTiming(
+                    word=word["word"],
+                    start_ms=round(word["start_ms"] + cumulative_ms, 1),
+                    duration_ms=word["duration_ms"],
                 )
-            cumulative_ms += len(chunk_audio) / _MP3_BYTES_PER_MS
+            )
+        cumulative_ms += len(chunk_audio) / _MP3_BYTES_PER_MS
 
-    encoded = base64.b64encode(audio_bytes).decode("ascii")
+    if failed_count == len(chunks) or not audio_bytes:
+        raise RuntimeError(
+            f"edge-tts: tất cả {len(chunks)} chunk đều lỗi (1006/timeout) — chuyển lớp dự phòng"
+        )
+    if failed_count:
+        logger.warning(
+            "edge-tts: %d/%d chunk lỗi đã bị bỏ qua, phát phần audio còn lại.",
+            failed_count,
+            len(chunks),
+        )
+
+    encoded = base64.b64encode(bytes(audio_bytes)).decode("ascii")
     return f"data:audio/mp3;base64,{encoded}", words
 
 

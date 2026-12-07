@@ -613,8 +613,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """edge-tts tối đa 20 giây/lần — đủ dư địa cho mạng Việt Nam chập chờn."""
-    assert TTS_TIMEOUT_SECONDS <= 20.0
+    """Mỗi chunk edge-tts tối đa 3.5 giây — fast-failover, không treo request 26s."""
+    assert TTS_TIMEOUT_SECONDS <= 3.5
 
 
 # ==============================================================================
@@ -867,6 +867,58 @@ def test_text_to_speech_all_layers_fail_returns_none(
         tts_service.text_to_speech_base64("Chào bé", voice="vi-VN-NamMinhNeural")
     )
     assert result is None
+
+
+def test_edge_chunk_failure_is_skipped_fast_failover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chunk bị ConnectionClosedBeforeAudio (1006) -> bỏ qua ngay, không treo request."""
+
+    async def _fake_chunk(sentence: str, voice: str):
+        if "hỏng" in sentence:
+            raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
+        return f"audio-{sentence}".encode(), [
+            {"word": sentence, "start_ms": 0.0, "duration_ms": 100.0}
+        ]
+
+    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _fake_chunk)
+    # Câu đủ dài để mỗi câu thành 1 chunk riêng (> TTS_CHUNK_MAX_CHARS/2 mỗi câu);
+    # chèn 1 câu "hỏng" giữa chừng
+    long_story = (
+        "Câu một bình thường với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé các bé yêu ơi. "
+        "Câu hỏng này sập WebSocket với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé bé. "
+        "Câu ba vẫn sống với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé các bé yêu ơi."
+    )
+    data_url, words = asyncio.run(
+        tts_service._synthesize_with_edge_tts(long_story, "vi-VN-NamMinhNeural")
+    )
+    assert data_url.startswith("data:audio/mp3;base64,")
+    decoded = _base64.b64decode(data_url.split(",", 1)[1])
+    # Chunk hỏng bị bỏ qua, 2 chunk còn lại ghép thành audio hoàn chỉnh
+    assert "hỏng".encode() not in decoded
+    assert "Câu một bình thường".encode() in decoded
+    assert "Câu ba vẫn sống".encode() in decoded
+    # Word timings cộng dồn theo các chunk thành công
+    assert len(words) == 2
+    assert words[1]["start_ms"] > words[0]["start_ms"]
+
+
+def test_edge_all_chunks_fail_raises_for_gtts_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TẤT CẢ chunk hỏng -> raise để chuỗi fallback chuyển sang gTTS."""
+
+    async def _always_fail(sentence: str, voice: str):
+        raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
+
+    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail)
+    try:
+        asyncio.run(
+            tts_service._synthesize_with_edge_tts("Câu một. Câu hai.", "vi-VN-HoaiMyNeural")
+        )
+        raise AssertionError("Phải raise RuntimeError khi mọi chunk đều hỏng")
+    except RuntimeError as exc:
+        assert "chunk đều lỗi" in str(exc)
 
 
 def test_split_into_sentences_chunks_long_story() -> None:

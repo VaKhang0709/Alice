@@ -67,7 +67,6 @@ GEMINI_FALLBACK_MODELS: list[str] = [
     "gemini-2.0-flash",
     "gemini-1.5-flash",
     "gemini-2.0-flash-lite",
-    "gemini-1.5-pro",
     "gemini-3.8-flash",  # phao cứu sinh cuối cùng: model ổn định nhất hiện nay
 ]
 
@@ -294,7 +293,7 @@ class BiboAssistantService:
 
                 for model_index, current_model in enumerate(models_to_try):
                     if model_index > 0:
-                        wait_seconds = 0.8 * model_index  # backoff tăng dần
+                        wait_seconds = 0.3 * model_index  # gần như ngay lập tức
                         print(
                             f"⚠️ Gemini '{models_to_try[model_index - 1]}' lỗi "
                             f"{getattr(last_retryable_exc, 'code', '?')} -> chờ "

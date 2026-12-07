@@ -166,16 +166,21 @@ function pickBrowserVoice(voiceId) {
       .filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
     if (!viVoices.length) return null;
     if (voiceId === "vi-VN-NamMinhNeural") {
-      // Ưu tiên voice NAM tiếng Việt (ví dụ "Microsoft NamMinh Online...") nếu có
+      // "Anh Bibo": tìm voice NAM tiếng Việt native của Microsoft trên Windows
+      // ("Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)") hoặc bất kỳ
+      // voice tiếng Việt nào có dấu hiệu giọng nam
       return (
-        viVoices.find((v) => /nam/i.test(v.name)) ||
+        viVoices.find((v) => /namminh/i.test(v.name)) ||
+        viVoices.find((v) => /nam|minh/i.test(v.name)) ||
         viVoices.find((v) => /\bmale\b/i.test(v.name) && !/female/i.test(v.name)) ||
         viVoices[0]
       );
     }
-    // Chị Bibo: ưu tiên voice nữ tiếng Việt (HoaiMy / "Nữ" / Female)
+    // "Chị Bibo": ưu tiên voice nữ tiếng Việt (HoaiMy / "Nữ" / Nu / Female)
     return (
-      viVoices.find((v) => /hoai|my\b|nữ|female/i.test(v.name)) || viVoices[0]
+      viVoices.find((v) => /hoaimy/i.test(v.name)) ||
+      viVoices.find((v) => /hoai|my\b|nữ|\bnu\b|female/i.test(v.name)) ||
+      viVoices[0]
     );
   } catch {
     return null;

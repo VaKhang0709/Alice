@@ -119,17 +119,16 @@ TTS_AVAILABLE_VOICES: dict[str, str] = {
     "vi-VN-NamMinhNeural": "Anh Bibo",
 }
 
-TTS_RATE: str = os.getenv("TTS_RATE", "+5%").strip()         # Tốc độ đọc hơi nhanh nhẹ, tự nhiên cho trẻ em
-TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao cho giọng trẻ trung
+TTS_RATE: str = os.getenv("TTS_RATE", "+0%").strip()         # Tốc độ đọc trung tính, tự nhiên
+TTS_PITCH: str = os.getenv("TTS_PITCH", "+0Hz").strip()     # Cao độ gốc của giọng (không méo)
 # Mỗi lần gọi edge-tts tối đa 6 giây; mạng Việt Nam hay chập chờn nên cho phép
 # THỬ LẠI tối đa 2 lần (cùng giọng bé đã chọn) trước khi bỏ qua audio và trả text.
 # Nếu vẫn lỗi: Frontend tự dùng Web Speech API đọc thay — Bibo không bao giờ bị "câm".
-# Mỗi lần gọi edge-tts tối đa 20 giây (mạng Việt Nam chập chờn cần dư địa),
-# thử lại tối đa 2 lần với ĐÚNG giọng bé đã chọn trước khi chuyển lớp dự phòng.
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "20"))
-# Truyện/bài hát DÀI: tách thành nhiều câu tổng hợp SONG SONG rồi ghép lại,
-# nên tổng thời gian chờ 25s là thoải mái (thực tế thường ~3-5s).
-TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "25"))
-# Mỗi đoạn tách tối đa ~120 ký tự — câu ngắn edge-tts tổng hợp rất nhanh.
-TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "120"))
+# Mỗi CHUNK edge-tts tối đa 3.5 giây — fast-failover: chunk hỏng bị bỏ qua ngay,
+# không bao giờ để 1 WebSocket lỗi (code 1006) treo cả request tới 26 giây.
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "3.5"))
+# Trần an toàn toàn cục cho truyện dài (song song nên thực tế ~2-4s).
+TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "12"))
+# Mỗi đoạn tách tối đa ~140 ký tự — câu ngắn edge-tts tổng hợp rất nhanh.
+TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "140"))
 TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "2"))

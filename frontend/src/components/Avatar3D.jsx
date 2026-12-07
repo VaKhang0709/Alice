@@ -137,7 +137,7 @@ function useProceduralMotion(bodyRef, status, options = {}) {
 
     // ---------- THỞ NHẸ khi đứng yên: sóng sin biên độ SIÊU NHỎ (~1%) ----------
     // Bibo vẫn "sống" tự nhiên nhưng không hề nhấp nhô vị trí hay lắc lư thân.
-    const breathe = Math.sin(t * 2) * 0.01;
+    const breathe = Math.sin(t * 2.0) * 0.008; // nhịp thở siêu nhẹ ~0.8%
     let scaleY = 1 + breathe;
     let scaleXZ = 1 - breathe * 0.5;
 
@@ -263,21 +263,21 @@ function useProceduralMotion(bodyRef, status, options = {}) {
     }
 
     if (speakingNow && (pulse !== 0 || voice > 0)) {
-      // Squash & Stretch theo xung từ: nén 6% (0.94) / bung 5% (1.05)
-      const squashAmount = pulse < 0 ? pulse * 0.06 : pulse * 0.05;
+      // Squash & Stretch theo xung từ: nén 6% (0.94) / bung 4% (1.04)
+      const squashAmount = pulse < 0 ? pulse * 0.06 : pulse * 0.04;
       scaleY = 1 + squashAmount;
       scaleXZ = 1 - squashAmount * 0.6;
-      // Nảy nhẹ lên khi bung, kẹp cứng trong [-0.02, 0.15]
+      // Nảy nhẹ lên khi bung, kẹp cứng trong [-0.02, 0.15], damp lambda 10 mượt êm
       const hopTarget = pulse > 0 ? pulse * 0.05 : 0;
       body.position.y = MathUtils.damp(
         body.position.y,
         baseY + clampYOffset(hopTarget),
-        14,
+        10,
         delta,
       );
     } else {
       // Không nói / hết từ -> êm về tư thế chuẩn, mượt như kẹo kéo (không khựng)
-      body.position.y = MathUtils.damp(body.position.y, baseY, 8, delta);
+      body.position.y = MathUtils.damp(body.position.y, baseY, 10, delta);
     }
 
     // ---------- STORYTELLING: đung đưa ấm áp CHỈ trong lúc đang kể ----------
