@@ -579,8 +579,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Mỗi lần gọi edge-tts tối đa 5 giây — quá hạn thì chuyển sang fallback gTTS."""
-    assert TTS_TIMEOUT_SECONDS <= 5.0
+    """Câu ngắn edge-tts tối đa 8 giây — đủ an toàn cho mạng Việt Nam chập chờn."""
+    assert TTS_TIMEOUT_SECONDS <= 8.0
 
 
 # ==============================================================================
@@ -769,36 +769,88 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_falls_back_to_gtts_when_edge_fails(
+def test_text_to_speech_falls_back_to_gemini_when_edge_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mạng lag: edge-tts lỗi → tự động chuyển sang gTTS dự phòng (không bao giờ câm)."""
+    """Mạng lag: edge-tts lỗi → chuyển sang Gemini TTS (giọng Charon/Kore THẬT)."""
 
-    attempts: list[str] = []
+    gemini_called: list[str] = []
+
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("mạng chập chờn")
+
+    async def _fake_gemini(text: str, voice: str) -> str:
+        gemini_called.append(voice)
+        return "data:audio/wav;base64,ZmFrZS13YXY="
+
+    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _fake_gemini)
+
+    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
+    assert gemini_called == ["vi-VN-HoaiMyNeural"]
+    assert result is not None
+    assert result.startswith("data:audio/wav;base64,")
+
+
+def test_male_voice_never_falls_back_to_female_gtts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anh Bibo: edge-tts + Gemini TTS đều lỗi -> KHÔNG dùng gTTS nữ giả giọng nam."""
+
     gtts_called: list[bool] = []
 
-    class _AlwaysFailCommunicate:
-        def __init__(self, text: str, voice: str, **kwargs: Any) -> None:
-            attempts.append(voice)
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("mạng chập chờn")
 
-        async def stream(self):
-            raise RuntimeError("mạng chập chờn")
-            yield  # đảm bảo đây là async generator
+    async def _always_fail_gemini(text: str, voice: str):
+        return None
 
-    async def _fake_gtts(text: str, voice: str) -> str:
+    async def _spy_gtts(text: str):
         gtts_called.append(True)
-        return "data:audio/mp3;base64,ZmFrZS1hdWRpbw=="
+        return "data:audio/mp3;base64,ZmFrZQ=="
 
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _AlwaysFailCommunicate)
+    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _always_fail_gemini)
+    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _spy_gtts)
+
+    result = asyncio.run(
+        tts_service.text_to_speech_base64("Chào bé", voice="vi-VN-NamMinhNeural")
+    )
+    # Tuyệt đối không gọi gTTS cho giọng nam -> trả None (Frontend đọc dự phòng)
+    assert gtts_called == []
+    assert result is None
+
+
+def test_female_voice_uses_gtts_as_last_resort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chị Bibo: cả edge-tts lẫn Gemini TTS lỗi -> gTTS nữ cứu cánh vẫn được dùng."""
+
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("mạng chập chờn")
+
+    async def _always_fail_gemini(text: str, voice: str):
+        return None
+
+    async def _fake_gtts(text: str) -> str:
+        return "data:audio/mp3;base64,ZmFrZS1ndHRz"
+
+    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _always_fail_gemini)
     monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _fake_gtts)
 
     result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
-    # 1. edge-tts chỉ thử 1 lần (fail nhanh) với đúng giọng mặc định
-    assert attempts == ["vi-VN-HoaiMyNeural"]
-    # 2. gTTS được gọi làm dự phòng và trả về audio
-    assert gtts_called == [True]
-    assert result is not None
-    assert result.startswith("data:audio/mp3;base64,")
+    assert result == "data:audio/mp3;base64,ZmFrZS1ndHRz"
+
+
+def test_split_into_sentences_chunks_long_story() -> None:
+    """Truyện dài được tách thành nhiều câu nhỏ để edge-tts tổng hợp song song."""
+    story = "Ngày xửa ngày xưa có hai chị em. " * 20  # ~700 ký tự
+    chunks = tts_service.split_into_sentences(story)
+    assert len(chunks) > 3  # Tách ra nhiều đoạn
+    assert all(len(chunk) <= tts_service.TTS_CHUNK_MAX_CHARS for chunk in chunks)
+    # Không mất nội dung: ghép lại chứa đủ từ khóa
+    assert " ".join(chunks).count("Ngày xửa ngày xưa") == 20
 
 
 def test_clean_text_for_speech_reads_math_symbols() -> None:

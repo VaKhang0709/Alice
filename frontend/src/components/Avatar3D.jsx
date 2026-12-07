@@ -133,10 +133,11 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       restPoseRef.current = rest;
     }
 
-    // ---------- HIỆU ỨNG THỞ: Scale Y phồng nhẹ, X/Z thu nhẹ (nhịp chậm) ----------
-    const breathe = Math.sin(t * 2.2);
-    let scaleY = 1 + breathe * 0.015;
-    let scaleXZ = 1 - breathe * 0.01;
+    // ---------- ĐỨNG YÊN HOÀN TOÀN KHI KHÔNG NÓI ----------
+    // Không hiệu ứng "thở" bằng sin lặp vô tận nữa: scale mặc định = 1 (đứng vững).
+    // Chỉ celebrate/dancing/speaking mới được phép biến dạng scale (xử lý ở dưới).
+    let scaleY = 1;
+    let scaleXZ = 1;
 
     // Vị trí con trỏ chuột (chuẩn hóa -1 -> 1) để Bibo nhìn theo người dùng
     const pointerX = state.pointer?.x ?? 0;
@@ -164,64 +165,60 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       body.rotation.y = Math.atan2(Math.sin(body.rotation.y), Math.cos(body.rotation.y));
     }
 
-    // ---------- DANCING / SINGING: nhảy múa tưng bừng theo nhịp hát ----------
+    // ---------- DANCING / SINGING: nhảy múa THEO NĂNG LƯỢNG giọng hát ----------
+    // Khi bài hát có khoảng nghỉ -> năng lượng về 0 -> Bibo đứng yên (không nhảy máy móc).
     if (status === "dancing") {
-      const beat = Math.abs(Math.sin(t * 4.2)); // nhịp nhảy đều đặn
+      const voiceNow = getMouthLevel();
+      const energy = Math.min(1, voiceNow * 2.2); // 0 khi im lặng -> 1 khi hát to
+      const beat = Math.abs(Math.sin(t * 4.2)) * energy; // nhịp nhảy theo năng lượng thật
 
       body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
-      body.rotation.z = Math.sin(t * 4.2) * 0.08; // lắc người theo nhịp
-      body.rotation.y = Math.sin(t * 2.1) * 0.45; // xoay nhẹ thân mình qua lại
-      body.position.y = baseY + clampYOffset(beat * 0.16); // nhún nhảy nhịp nhàng, khiêm tốn
+      body.rotation.z = Math.sin(t * 4.2) * 0.08 * energy;
+      body.rotation.y = Math.sin(t * 2.1) * 0.45 * energy;
+      body.position.y = baseY + clampYOffset(beat * 0.16);
 
       scaleY = 1 + beat * 0.08;
       scaleXZ = 1 - beat * 0.05;
       body.scale.set(scaleXZ, scaleY, scaleXZ);
 
-      // Khung xương: vỗ 2 cánh liên tục rất vui mắt + đầu nhún theo nhịp
+      // Khung xương: vỗ cánh + đầu nhún CHỈ khi đang cất tiếng hát
       const rest = restPoseRef.current;
       if (bones && rest) {
-        const wingFlap = Math.sin(t * 12) * WING_FLAP_MAX * 0.85; // vẫy nhanh nhưng biên độ nhỏ
+        const wingFlap = Math.sin(t * 12) * WING_FLAP_MAX * 0.85 * energy;
         if (bones.wingL && rest.wingL) bones.wingL.rotation.z = rest.wingL.z + wingFlap;
         if (bones.wingR && rest.wingR) bones.wingR.rotation.z = rest.wingR.z - wingFlap;
         if (bones.head && rest.head) {
-          bones.head.rotation.x = rest.head.x + Math.sin(t * 4.2) * 0.18;
+          bones.head.rotation.x = rest.head.x + Math.sin(t * 4.2) * 0.18 * energy;
         }
         if (bones.tail && rest.tail) {
-          bones.tail.rotation.y = rest.tail.y + Math.sin(t * 9) * 0.3;
+          bones.tail.rotation.y = rest.tail.y + Math.sin(t * 9) * 0.3 * energy;
         }
       }
       return;
     }
 
-    // ---------- IDLE: bập bênh lơ lửng theo nhịp thở + thân hơi xoay theo chuột ----------
-    const floatY = Math.sin(t * 2) * 0.05; // Lơ lửng theo nhịp sin
+    // ---------- KHÔNG NÓI = ĐỨNG YÊN HOÀN TOÀN ----------
+    // Không bập bênh lơ lửng, không lắc lư thừa thãi: position.y giữ đúng baseY,
+    // thân chỉ xoay nhẹ theo con trỏ chuột (Bibo nhìn bé), còn lại đứng vững tự nhiên.
     let targetRotX = 0;
-    let targetRotY = Math.sin(t * 0.7) * 0.07 + pointerX * 0.15;
-    let targetRotZ = Math.sin(t * 1.5) * 0.03; // Nghiêng nhẹ qua lại cho sinh động
-    let targetY = baseY + floatY;
+    let targetRotY = pointerX * 0.15; // quay mặt nhẹ theo chuột — dấu hiệu sự sống tối thiểu
+    let targetRotZ = 0;
+    let targetY = baseY; // TUYỆT ĐỐI y = baseY: không nhấp nhô theo chu kỳ
 
-    // ---------- LISTENING: nghiêng đầu về phía trước, nhìn thẳng vào bé ----------
+    // ---------- LISTENING: nghiêng người về phía trước, chăm chú nhìn bé ----------
     if (status === "listening") {
       targetRotX = 0.16;
       targetRotY = pointerX * 0.3; // Quay mặt theo đúng vị trí bé đang ngồi
-      targetRotZ = 0;
-      targetY = baseY + floatY + 0.04; // Rướn nhẹ lên như đang chăm chú nghe
     }
 
-    // ---------- THINKING: nghiêng đầu sang một bên + xoay nhẹ đăm chiêu ----------
+    // ---------- THINKING: nghiêng đầu sang một bên, đăm chiêu suy nghĩ ----------
     if (status === "thinking") {
       targetRotZ = 0.14;
-      targetRotY = Math.sin(t * 1.5) * 0.16;
+      targetRotY = pointerX * 0.1;
       targetRotX = -0.04;
     }
 
-    // ---------- STORYTELLING (kể chuyện): đung đưa chậm rãi, ấm áp, lắng đọng ----------
-    if (status === "storytelling") {
-      targetRotZ = Math.sin(t * 1.1) * 0.09; // thân hình đung đưa chậm rãi
-      targetRotY = Math.sin(t * 0.6) * 0.12;
-      targetRotX = 0.03; // hơi cúi nhẹ như đang kể cho bé nghe
-      targetY = baseY + Math.sin(t * 1.4) * 0.04;
-    }
+    // ---------- STORYTELLING: đung đưa CHỈ khi đang cất lời (xử lý ở khối speaking) ----------
 
     body.rotation.x = MathUtils.damp(body.rotation.x, targetRotX, 4, delta);
     body.rotation.y = MathUtils.damp(body.rotation.y, targetRotY, 4, delta);
@@ -233,20 +230,43 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       delta,
     );
 
-    // ---------- SPEAKING: nhún nhảy + Squash & Stretch theo biên độ giọng nói ----------
-    let targetVoice = status === "speaking" ? getMouthLevel() : 0;
-    if (status === "speaking" && targetVoice < 0.05) {
-      // Khi Bibo đọc bằng giọng trình duyệt (Web Speech API) thì AnalyserNode không
-      // đo được biên độ -> GIẢ LẬP nhịp nói để Bibo vẫn ríu rít nảy tưng bừng
-      targetVoice = Math.abs(Math.sin(t * 11)) * (0.55 + 0.45 * Math.sin(t * 3.7)) * 0.85;
+    // ---------- SPEAKING: nhún KHI VÀ CHỈ KHI phát âm từng tiếng ----------
+    // getMouthLevel() đã có noise gate + phân tích dải giọng 100-3500Hz:
+    //   - Đang nói 1 tiếng -> mức > 0 -> Bibo nhún đúng 1 nhịp khớp tiếng đó.
+    //   - Khoảng lặng (dấu câu, lấy hơi, giữa các từ) -> mức = 0 -> ĐỨNG YÊN ngay.
+    // KHÔNG dùng Math.sin(t) chạy vòng vô tận — đó là kiểu nhún máy móc giả tạo.
+    const speakingNow = status === "speaking" || status === "storytelling";
+    const targetVoice = speakingNow ? getMouthLevel() : 0;
+    // Attack tức thì / release nhanh: bám sát từng âm tiết tiếng Việt
+    voiceLevelRef.current = Math.max(targetVoice, voiceLevelRef.current * 0.8);
+    const voice = speakingNow ? voiceLevelRef.current : 0;
+
+    if (speakingNow && voice > 0) {
+      // Nhún vi mô theo âm tiết: tối đa +0.06, không bao giờ vọt khung hình
+      body.position.y = baseY + clampYOffset((body.position.y - baseY) * 0.5 + voice * 0.06);
+      // Squash & stretch CỰC NHẸ (~2-4%): nén ngang/giãn dọc theo nhịp nói
+      scaleY = 1 + voice * 0.04;
+      scaleXZ = 1 - voice * 0.025;
+    } else {
+      // Không nói -> trả về tư thế chuẩn mượt mà, đứng yên tuyệt đối
+      body.position.y = MathUtils.damp(body.position.y, baseY, 8, delta);
+      scaleY = 1;
+      scaleXZ = 1;
     }
-    voiceLevelRef.current = Math.max(targetVoice, voiceLevelRef.current * 0.72);
-    const voice = voiceLevelRef.current;
-    if (status === "speaking") {
-      // Nảy lên theo tiếng nói nhưng luôn kẹp trong biên độ an toàn
-      body.position.y = baseY + clampYOffset(body.position.y - baseY + voice * 0.14);
-      scaleY = 1 + voice * 0.15; // Duỗi dọc lên tới ~1.15
-      scaleXZ = 1 - voice * 0.1; // Co ngang xuống còn ~0.9 -> squash & stretch đàn hồi
+
+    // ---------- STORYTELLING: đung đưa ấm áp CHỈ trong lúc đang kể ----------
+    if (status === "storytelling" && voice > 0) {
+      const sway = Math.min(1, voice * 2.5); // im lặng -> sway = 0
+      targetRotZ = Math.sin(t * 1.1) * 0.09 * sway;
+      targetRotY = Math.sin(t * 0.6) * 0.12 * sway;
+      targetRotX = 0.03 * sway;
+    }
+
+    // Nếu là storytelling thì áp lại target đã tính ở trên (xoay mượt về tư thế kể chuyện)
+    if (status === "storytelling") {
+      body.rotation.x = MathUtils.damp(body.rotation.x, targetRotX, 4, delta);
+      body.rotation.y = MathUtils.damp(body.rotation.y, targetRotY, 4, delta);
+      body.rotation.z = MathUtils.damp(body.rotation.z, targetRotZ, 4, delta);
     }
 
     body.scale.set(scaleXZ, scaleY, scaleXZ);
@@ -254,42 +274,51 @@ function useProceduralMotion(bodyRef, status, options = {}) {
     // ---------- ĐIỀU KHIỂN KHUNG XƯƠNG (chỉ model rigged, fallback bỏ qua) ----------
     const rest = restPoseRef.current;
     if (bones && rest) {
-      // ĐẦU nhìn theo con trỏ chuột: cảm giác Bibo đang nhìn thẳng vào bé
+      // ĐẦU: luôn nhìn theo con trỏ chuột (Bibo đang nhìn thẳng vào bé).
+      // Khi nói: gật đầu VI MÔ (~2-4°) theo đúng năng lượng âm tiết — im lặng thì yên.
       if (bones.head && rest.head) {
         const headTargetY = rest.head.y + pointerX * 0.5;
-        // Nói chuyện: đầu GẬT GÙ theo nhịp nói; Kể chuyện: NGHIÊNG ĐẦU lắng đọng
         let headTargetX = rest.head.x - pointerY * 0.3;
         let headTargetZ = rest.head.z;
-        if (status === "speaking") {
-          headTargetX += Math.sin(t * 8) * voice * 0.3;
+        if (speakingNow && voice > 0) {
+          headTargetX += voice * 0.07; // gật vi mô ~4°, KHÔNG sin lặp vô tận
         }
         if (status === "storytelling") {
-          headTargetZ += 0.14;
+          headTargetZ += 0.14 * Math.min(1, voice * 3); // nghiêng đầu chỉ khi đang kể
         }
         bones.head.rotation.y = MathUtils.damp(bones.head.rotation.y, headTargetY, 6, delta);
         bones.head.rotation.x = MathUtils.damp(bones.head.rotation.x, headTargetX, 6, delta);
         bones.head.rotation.z = MathUtils.damp(bones.head.rotation.z, headTargetZ, 5, delta);
       }
 
-      // CÁNH: idle lắc lư nhẹ; speaking vẫy nhịp nhàng theo nhịp âm thanh (sin(t*12))
+      // CÁNH: KHÔNG NÓI = ĐỨNG YÊN tuyệt đối. Chỉ vẫy nhẹ khi đang cất tiếng,
+      // biên độ bám theo năng lượng giọng (tối đa WING_FLAP_MAX ~17°).
       const wingFlap =
-        status === "speaking"
-          ? Math.sin(t * 12) * Math.min(WING_FLAP_MAX, 0.07 + voice * 0.2)
-          : status === "storytelling"
-            ? Math.sin(t * 1.8) * 0.07
-            : Math.sin(t * 2.2) * 0.08;
+        speakingNow && voice > 0
+          ? Math.sin(t * 12) * Math.min(WING_FLAP_MAX, voice * 0.35)
+          : 0;
       if (bones.wingL && rest.wingL) {
-        bones.wingL.rotation.z = rest.wingL.z + wingFlap;
+        bones.wingL.rotation.z = MathUtils.damp(
+          bones.wingL.rotation.z,
+          rest.wingL.z + wingFlap,
+          10,
+          delta,
+        );
       }
       if (bones.wingR && rest.wingR) {
-        bones.wingR.rotation.z = rest.wingR.z - wingFlap;
+        bones.wingR.rotation.z = MathUtils.damp(
+          bones.wingR.rotation.z,
+          rest.wingR.z - wingFlap,
+          10,
+          delta,
+        );
       }
 
-      // ĐUÔI: vẫy nhanh khi nói chuyện, lắc nhẹ lúc rảnh
+      // ĐUÔI: chỉ vẫy khi đang nói, im lặng thì đứng yên
       if (bones.tail && rest.tail) {
-        bones.tail.rotation.y =
-          rest.tail.y +
-          (status === "speaking" ? Math.sin(t * 9) * voice * 0.35 : Math.sin(t * 1.6) * 0.06);
+        const tailTarget =
+          rest.tail.y + (speakingNow && voice > 0 ? Math.sin(t * 9) * voice * 0.3 : 0);
+        bones.tail.rotation.y = MathUtils.damp(bones.tail.rotation.y, tailTarget, 10, delta);
       }
     }
   });

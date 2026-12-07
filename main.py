@@ -291,9 +291,8 @@ async def chat_with_bibo(
     # Thời gian Gemini xử lý (bao gồm cả thời gian chạy các công cụ Function Calling)
     gemini_seconds = time.perf_counter() - request_start
 
-    # Tổng hợp giọng nói cho câu trả lời (edge-tts, theo giọng bé chọn trên giao diện).
-    # Chỉ thử 1 giọng, tối đa TTS_TIMEOUT_SECONDS (mặc định 2s): lỗi thì trả về
-    # None ngay và API vẫn trả text siêu tốc — Frontend sẽ dùng Web Speech API đọc thay.
+    # Tổng hợp giọng nói theo chuỗi fallback 3 lớp (edge-tts -> Gemini TTS -> gTTS nữ).
+    # Truyện dài được tách câu tổng hợp song song; mọi lớp đều lỗi mới trả về None.
     tts_voice = payload.voice if payload.voice in TTS_AVAILABLE_VOICES else TTS_VOICE
     tts_start = time.perf_counter()
     audio_base64 = await text_to_speech_base64(result.reply, voice=tts_voice)

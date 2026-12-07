@@ -121,5 +121,21 @@ TTS_PITCH: str = os.getenv("TTS_PITCH", "+5Hz").strip()     # Cao độ hơi cao
 # Mỗi lần gọi edge-tts tối đa 6 giây; mạng Việt Nam hay chập chờn nên cho phép
 # THỬ LẠI tối đa 2 lần (cùng giọng bé đã chọn) trước khi bỏ qua audio và trả text.
 # Nếu vẫn lỗi: Frontend tự dùng Web Speech API đọc thay — Bibo không bao giờ bị "câm".
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "5"))
+# Câu NGẮN (≤ ~120 ký tự): tối đa 8s đủ an toàn cho mạng Việt Nam chập chờn.
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "8"))
+# Truyện/bài hát DÀI: tách thành nhiều câu tổng hợp SONG SONG rồi ghép lại,
+# nên tổng thời gian chờ 15s là thoải mái (thực tế thường ~3-5s).
+TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "15"))
+# Mỗi đoạn tách tối đa ~120 ký tự — câu ngắn edge-tts tổng hợp rất nhanh.
+TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "120"))
 TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "1"))
+
+# DỰ PHÒNG GIỌNG NAM/NỮ THẬT bằng Gemini Native TTS (dùng chính GEMINI_API_KEY của dự án).
+# Model TTS của Gemini trả về PCM 24kHz 16-bit mono -> Backend bọc thành WAV chuẩn.
+GEMINI_TTS_MODEL: str = os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts").strip()
+GEMINI_TTS_TIMEOUT_SECONDS: float = float(os.getenv("GEMINI_TTS_TIMEOUT_SECONDS", "15"))
+# Giọng Gemini tương ứng 2 nhân cách của Bibo: Charon (nam trầm) / Kore (nữ ấm)
+GEMINI_TTS_VOICE_MAP: dict[str, str] = {
+    "vi-VN-NamMinhNeural": "Charon",  # Anh Bibo: giọng NAM THẬT
+    "vi-VN-HoaiMyNeural": "Kore",     # Chị Bibo: giọng NỮ THẬT
+}
