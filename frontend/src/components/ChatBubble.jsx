@@ -79,7 +79,9 @@ export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
             <button
               type="button"
               onClick={() =>
-                message.audio ? onReplayAudio(message.audio) : onReplayText(message.text)
+                message.audio
+                  ? onReplayAudio(message.audio, message.ttsWords)
+                  : onReplayText(message.text)
               }
               className="mt-2 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-sky-100 px-3 py-1 text-sm font-bold text-sky-700 transition-colors hover:bg-sky-200 active:scale-95"
               aria-label="Nghe lại giọng Bibo"

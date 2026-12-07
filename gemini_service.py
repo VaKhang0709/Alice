@@ -60,6 +60,21 @@ class ChatResult:
     tools_used: list[str] = field(default_factory=list)
 
 
+# Danh sách model DỰ PHÒNG khi model chính trả 503 UNAVAILABLE / 429 RESOURCE_EXHAUSTED
+# (server Google cao điểm): thử lần lượt theo thứ tự, chờ exponential backoff 0.8s
+# giữa các lần để cuộc trò chuyện không bao giờ bị đứt quãng.
+GEMINI_FALLBACK_MODELS: list[str] = [
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-1.5-pro",
+    "gemini-3.8-flash",  # phao cứu sinh cuối cùng: model ổn định nhất hiện nay
+]
+
+# Mã lỗi đáng để thử model khác (server quá tải / hết hạn mức tạm thời)
+_RETRYABLE_STATUS_CODES = {429, 503}
+
+
 class BiboAssistantService:
     """Dịch vụ quản lý trợ lý ảo Bibo sử dụng Google Gemini API (SDK google-genai)."""
 
@@ -118,17 +133,24 @@ class BiboAssistantService:
             self._client = genai.Client(api_key=self.api_key)
         return self._client
 
+    def _create_chat_session(self, model_name: str, history: Optional[list] = None):
+        """Tạo phiên AsyncChat mới với model chỉ định (có thể kèm lịch sử cũ)."""
+        client = self._get_client()
+        kwargs: dict[str, Any] = {
+            "model": model_name,
+            "config": self._generation_config,
+        }
+        if history:
+            kwargs["history"] = history
+        return client.aio.chats.create(**kwargs)
+
     def _get_or_create_session(self, session_id: str) -> tuple[Any, asyncio.Lock]:
         """Lấy phiên chat hiện có hoặc tạo phiên AsyncChat mới kèm khóa đồng bộ."""
         if session_id in self._sessions:
             self._sessions.move_to_end(session_id)
             return self._sessions[session_id]
 
-        client = self._get_client()
-        chat = client.aio.chats.create(
-            model=self.model_name,
-            config=self._generation_config,
-        )
+        chat = self._create_chat_session(self.model_name)
         lock = asyncio.Lock()
         self._sessions[session_id] = (chat, lock)
 
@@ -260,7 +282,51 @@ class BiboAssistantService:
                 # 2. Nếu Gemini yêu cầu gọi hàm (toán / giờ / Wikipedia), SDK tự thực thi hàm.
                 # 3. Gửi KẾT QUẢ HÀM ngược lại cho Gemini để Bibo diễn giải dễ hiểu cho bé.
                 #    (send_message trả về response CUỐI CÙNG sau khi vòng lặp tool kết thúc.)
-                response = await chat_session.send_message(message)
+                #
+                # CHUỖI MODEL DỰ PHÒNG khi gặp 503 UNAVAILABLE / 429 RESOURCE_EXHAUSTED:
+                # chờ exponential backoff (0.8s, 1.6s, ...) rồi tạo phiên mới với model
+                # tiếp theo, GIỮ NGUYÊN lịch sử hội thoại -> cuộc trò chuyện liền mạch.
+                models_to_try = [self.model_name] + [
+                    model for model in GEMINI_FALLBACK_MODELS if model != self.model_name
+                ]
+                response = None
+                last_retryable_exc: Optional[errors.APIError] = None
+
+                for model_index, current_model in enumerate(models_to_try):
+                    if model_index > 0:
+                        wait_seconds = 0.8 * model_index  # backoff tăng dần
+                        print(
+                            f"⚠️ Gemini '{models_to_try[model_index - 1]}' lỗi "
+                            f"{getattr(last_retryable_exc, 'code', '?')} -> chờ "
+                            f"{wait_seconds:.1f}s rồi thử model dự phòng '{current_model}'"
+                        )
+                        await asyncio.sleep(wait_seconds)
+                        # Tạo phiên mới với model dự phòng, mang theo TOÀN BỘ lịch sử chat
+                        get_history = getattr(chat_session, "get_history", None)
+                        history = (
+                            get_history(curated=False) if callable(get_history) else None
+                        )
+                        chat_session = self._create_chat_session(
+                            current_model, history=history
+                        )
+                        self._sessions[sid] = (chat_session, lock)
+
+                    try:
+                        response = await chat_session.send_message(message)
+                        if model_index > 0:
+                            print(f"✅ Model dự phòng '{current_model}' hoạt động tốt!")
+                        break  # Thành công -> thoát vòng lặp dự phòng
+                    except errors.APIError as exc:
+                        status_code = getattr(exc, "code", None)
+                        # 503/429 còn model dự phòng -> thử tiếp; lỗi khác -> ném ra ngoài
+                        if (
+                            status_code in _RETRYABLE_STATUS_CODES
+                            and model_index < len(models_to_try) - 1
+                        ):
+                            last_retryable_exc = exc
+                            continue
+                        raise
+
             except errors.APIError as exc:
                 # In lỗi thật ra terminal để debug — tuyệt đối không nuốt lỗi
                 print(f"DEBUG ERROR: Gemini APIError: {exc!r}")

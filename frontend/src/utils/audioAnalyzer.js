@@ -16,13 +16,53 @@
  *     Bibo đứng yên hoàn toàn — không còn nhún đều như cái máy.
  */
 
-let audioContext = null;   // AudioContext dùng chung cho cả app (cả sound.js, bgm.js)
-let analyser = null;       // Bộ phân tích âm thanh
+let audioContext = null;   // AudioContext SINGLETON dùng chung cho cả app
+let analyser = null;       // AnalyserNode SINGLETON — tạo 1 lần duy nhất
 let freqData = null;       // Mảng đệm dữ liệu tần số
 let currentSource = null;  // AudioBufferSourceNode đang phát
 let currentHandle = null;  // Handle của bản đang phát (để stopVoice gọi onended)
 let smoothedLevel = 0;     // Biên độ đã làm mượt (attack nhanh, release vừa)
 let wordPulseUntil = 0;    // Mốc thời gian xung "từ" cuối cùng (Web Speech fallback)
+
+// --- ĐỒNG BỘ TỪNG TỪ bằng Word Boundary Timestamps từ edge-tts (Backend gửi kèm) ---
+let wordTimings = [];          // [{word, start_ms, duration_ms}, ...]
+let playbackStartCtxTime = null; // ctx.currentTime tại thời điểm source.start()
+let wordCursor = 0;            // Con trỏ từ đang phát (tăng dần, không quay lại)
+
+/**
+ * Nhận danh sách mốc thời gian từng từ từ Backend (edge-tts WordBoundary).
+ * Gọi TRƯỚC khi playVoice() để Bibo nhún chính xác 100% theo từng từ phát ra.
+ */
+export function setWordTimings(words) {
+  wordTimings = Array.isArray(words) ? words : [];
+  wordCursor = 0;
+}
+
+/** Thời điểm phát hiện tại của audio (ms), tính từ đồng hồ AudioContext. */
+function getPlaybackTimeMs() {
+  if (!audioContext || playbackStartCtxTime === null || !currentSource) return null;
+  return (audioContext.currentTime - playbackStartCtxTime) * 1000;
+}
+
+/** Kiểm tra thời điểm `ms` có đang nằm TRONG một từ đang phát không. */
+function isWordActiveAt(ms) {
+  if (!wordTimings.length) return false;
+  // Tua con trỏ tới vùng gần thời điểm hiện tại (words đã sắp xếp tăng dần)
+  while (
+    wordCursor < wordTimings.length - 1 &&
+    wordTimings[wordCursor].start_ms + wordTimings[wordCursor].duration_ms < ms - 40
+  ) {
+    wordCursor += 1;
+  }
+  // Quét nhỏ quanh con trỏ để bắt đúng từ (trừ hao sai số ghép câu)
+  for (let i = wordCursor; i < Math.min(wordCursor + 3, wordTimings.length); i += 1) {
+    const w = wordTimings[i];
+    if (ms >= w.start_ms - 30 && ms <= w.start_ms + w.duration_ms + 30) {
+      return true;
+    }
+  }
+  return false;
+}
 
 // Ngưỡng im lặng (noise gate): năng lượng dải giọng dưới mức này coi như KHOẢNG LẶNG
 const SILENCE_GATE = 0.018;
@@ -75,6 +115,9 @@ export function stopVoice() {
   }
   smoothedLevel = 0;
   wordPulseUntil = 0;
+  wordTimings = [];
+  playbackStartCtxTime = null;
+  wordCursor = 0;
 }
 
 /**
@@ -219,13 +262,17 @@ export function playVoice(dataUrl) {
 
       const source = ctx.createBufferSource();
       source.buffer = audioBuffer;
-      source.connect(analyserNode); // analyser đã nối sẵn ra loa
+      source.connect(analyserNode); // analyser SINGLETON đã nối sẵn ra loa
       currentSource = source;
+      // Đồng hồ tham chiếu để suy ra "đang phát tới mili giây thứ mấy"
+      playbackStartCtxTime = ctx.currentTime;
+      wordCursor = 0;
 
       source.onended = () => {
         if (currentHandle === handle) {
           currentSource = null;
           currentHandle = null;
+          playbackStartCtxTime = null;
         }
         smoothedLevel = 0; // Nói xong -> mức về 0 ngay, Bibo đứng yên
         handle.onended?.();
@@ -257,7 +304,14 @@ export function playVoice(dataUrl) {
  *   word-boundary 140ms thay thế.
  */
 export function getMouthLevel() {
-  // --- Kênh 1: audio Backend qua AnalyserNode ---
+  // --- Kênh 0 (CHÍNH XÁC NHẤT): Word Boundary Timestamps từ edge-tts ---
+  // Đang ở trong một từ -> 1 (nhún); giữa hai từ / khoảng lặng -> 0 (đứng yên).
+  const playbackMs = getPlaybackTimeMs();
+  if (playbackMs !== null && wordTimings.length > 0) {
+    return isWordActiveAt(playbackMs) ? 1 : 0;
+  }
+
+  // --- Kênh 1: audio Backend qua AnalyserNode (năng lượng dải giọng thời gian thực) ---
   if (analyser && freqData && currentSource) {
     analyser.getByteFrequencyData(freqData);
 

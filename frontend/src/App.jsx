@@ -5,7 +5,7 @@ import Avatar3D from "./components/Avatar3D";
 import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
-import { playVoice, speakBrowserVoice, stopVoice } from "./utils/audioAnalyzer";
+import { playVoice, setWordTimings, speakBrowserVoice, stopVoice } from "./utils/audioAnalyzer";
 import { startBgm, stopBgm } from "./utils/bgm";
 import { playBlip, playPop } from "./utils/sound";
 
@@ -238,7 +238,8 @@ export default function App() {
 
   // ------------------------- PHÁT GIỌNG NÓI BIBO (KÈM LIP-SYNC) -------------------------
   // Audio chạy qua AnalyserNode của audioAnalyzer để nhân vật 3D nhép miệng theo tiếng nói
-  const playVoiceReply = useCallback((dataUrl) => {
+  const playVoiceReply = useCallback((dataUrl, words) => {
+    if (words) setWordTimings(words); // Nạp lại mốc từ khi bé bấm "nghe lại"
     const audio = playVoice(dataUrl);
     if (!audio) return;
     setIsSpeaking(true);
@@ -328,6 +329,7 @@ export default function App() {
             role: "bibo",
             text: data.reply,
             audio: data.audio_base64,
+            ttsWords: data.tts_words || [], // mốc từng từ cho nút "nghe lại"
             toolsUsed: data.tools_used || [],
             // Thẻ nhạc YouTube mini khi bé yêu cầu bài hát cụ thể
             songQuery: data.mode === "song" ? data.song_query || null : null,
@@ -344,7 +346,10 @@ export default function App() {
         if (data.bgm_mood) setBgmMood(data.bgm_mood); // gentle / playful cho nhạc nền
         pendingMoodRef.current = null;
         if (data.audio_base64) {
-          playVoiceReply(data.audio_base64); // Giọng edge-tts thật (có lip-sync chính xác)
+          // Nạp mốc thời gian từng từ (edge-tts WordBoundary) TRƯỚC khi phát:
+          // Bibo nhún chính xác 100% theo từng từ — hết từ là đứng yên tự nhiên
+          setWordTimings(data.tts_words || []);
+          playVoiceReply(data.audio_base64); // Giọng edge-tts thật + đồng bộ từng từ
         } else {
           speakFallbackReply(data.reply); // Dự phòng: giọng trình duyệt vi-VN
         }

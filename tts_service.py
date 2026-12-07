@@ -1,20 +1,21 @@
 """
 Dịch vụ chuyển văn bản thành giọng nói (Text-to-Speech) cho trợ lý ảo Bibo.
 
-Kiến trúc 3 lớp (ưu tiên từ trên xuống, lớp nào lỗi tự rớt xuống lớp dưới):
+Chuỗi fallback chuẩn xác 3 lớp:
 
 1. **edge-tts** (giọng Microsoft Edge Neural, miễn phí, chất lượng cao):
    - Chị Bibo = vi-VN-HoaiMyNeural (nữ) | Anh Bibo = vi-VN-NamMinhNeural (nam THẬT).
+   - Timeout 20 giây + retry 2 lần; `connect_timeout`/`receive_timeout` ép kiểu int
+     (edge-tts 7.x ném TypeError nếu truyền float như 4.0).
    - Kết nối ép IPv4 (TCPConnector family=AF_INET) — tránh treo DNS IPv6 trên Windows.
    - Câu dài (truyện cổ tích) được TÁCH thành từng câu nhỏ tổng hợp SONG SONG
-     (asyncio.gather) rồi ghép bytes MP3 lại — không còn cảnh chờ 9s cho 1 request
-     khổng lồ rồi timeout.
-2. **Gemini Native TTS** (model gemini-2.5-flash-preview-tts, dùng GEMINI_API_KEY sẵn có):
-   - Giọng Charon (nam trầm) cho Anh Bibo / Kore (nữ ấm) cho Chị Bibo — GIỌNG THẬT,
-     đúng giới tính, không bao giờ dùng giọng nữ giả giọng nam.
-   - Trả về PCM 24kHz 16-bit mono -> bọc header WAV chuẩn (stdlib `wave`) -> Base64.
-3. **gTTS** (Google Translate): chỉ áp dụng cho giọng NỮ (Chị Bibo) làm lớp cứu cánh
-   cuối cùng, vì gTTS chỉ có 1 giọng nữ tiếng Việt.
+     (asyncio.gather) rồi ghép bytes MP3 lại — hết cảnh chờ 9s rồi timeout.
+   - Đồng thời trích xuất WORD BOUNDARY TIMESTAMPS qua edge_tts.SubMaker():
+     words = [{"word": "Chào", "start_ms": 120, "duration_ms": 250}, ...]
+     để Frontend đồng bộ nhịp nhún của Bibo chính xác tới TỪNG TỪ.
+2. **gTTS** (Google Translate, lang='vi'): khi edge-tts nghẽn mạng — chậm nhưng ổn định,
+   ghi MP3 thẳng vào io.BytesIO -> Base64 (không cần ffmpeg/pydub).
+3. **Trả về text (None audio)**: Frontend kích hoạt Web Speech API của trình duyệt.
 
 Mọi lỗi đều log bằng repr(e) (KHÔNG str(e) — vì TimeoutError() in ra chuỗi rỗng)
 và được "nuốt" an toàn (trả None) để endpoint /chat không bao giờ sập.
@@ -29,20 +30,16 @@ import logging
 import re
 import socket
 import unicodedata
-import wave
-from typing import Optional
+from typing import Optional, TypedDict
 
 import aiohttp
 import edge_tts
 from gtts import gTTS
 
 from config import (
-    GEMINI_API_KEY,
-    GEMINI_TTS_MODEL,
-    GEMINI_TTS_TIMEOUT_SECONDS,
-    GEMINI_TTS_VOICE_MAP,
     TTS_CHUNK_MAX_CHARS,
     TTS_LONG_TIMEOUT_SECONDS,
+    TTS_MAX_ATTEMPTS,
     TTS_PITCH,
     TTS_RATE,
     TTS_TIMEOUT_SECONDS,
@@ -51,8 +48,28 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
-GTTS_TIMEOUT_SECONDS: float = 5.0  # Thời gian chờ tối đa cho gTTS (lớp cuối, chỉ giọng nữ)
-MALE_VOICE_NAME = "vi-VN-NamMinhNeural"
+GTTS_TIMEOUT_SECONDS: float = 8.0  # Thời gian chờ tối đa cho gTTS (lớp dự phòng)
+
+# edge-tts xuất MP3 CBR 48kbps (audio-24khz-48kbitrate-mono-mp3):
+# 48000 bits/s = 6 bytes/ms -> suy ra thời lượng audio từ số byte để ghép
+# mốc thời gian từ của các câu tổng hợp song song.
+_MP3_BYTES_PER_MS = 6.0
+
+
+class WordTiming(TypedDict):
+    """Mốc thời gian của MỘT TỪ trong audio — Frontend nhún đúng lúc từ phát ra."""
+
+    word: str
+    start_ms: float
+    duration_ms: float
+
+
+class TtsResult(TypedDict):
+    """Kết quả tổng hợp giọng nói: audio + danh sách mốc thời gian từng từ."""
+
+    audio_base64: Optional[str]
+    words: list[WordTiming]
+
 
 # Các ký tự định dạng Markdown thường gặp trong câu trả lời của Gemini
 _MARKDOWN_CHARS_RE = re.compile(r"[*_`#>~|]")
@@ -192,12 +209,19 @@ def split_into_sentences(text: str, max_chars: int = TTS_CHUNK_MAX_CHARS) -> lis
     return chunks
 
 
-async def _synthesize_edge_chunk(sentence: str, voice: str) -> bytes:
-    """Tổng hợp MỘT câu ngắn bằng edge-tts, ép IPv4 để tránh treo DNS trên Windows.
+async def _synthesize_edge_chunk(
+    sentence: str, voice: str
+) -> tuple[bytes, list[WordTiming]]:
+    """Tổng hợp MỘT câu ngắn bằng edge-tts + trích xuất mốc thời gian TỪNG TỪ.
 
-    Trả về bytes MP3 (throw exception nếu lỗi — caller tự bắt và log repr).
+    - Kết nối ép IPv4 (tránh treo DNS IPv6 trên Windows).
+    - connect_timeout / receive_timeout BẮT BUỘC kiểu int — edge-tts 7.x ném
+      `TypeError('connect_timeout must be int')` nếu truyền float như 4.0 hay 10.0.
+    - edge_tts.SubMaker() nhận các gói "WordBoundary" để thu thập mốc thời gian từ
+      (offset/duration tính bằng tick 100-nanosecond -> đổi ra mili giây).
+
+    Trả về (bytes MP3, danh sách WordTiming). Throw exception nếu lỗi — caller tự bắt.
     """
-    # Windows + aiohttp đôi khi treo khi phân giải IPv6 trước -> ép IPv4 luôn.
     connector = aiohttp.TCPConnector(family=socket.AF_INET)
     try:
         communicate = edge_tts.Communicate(
@@ -205,126 +229,92 @@ async def _synthesize_edge_chunk(sentence: str, voice: str) -> bytes:
             voice,
             rate=TTS_RATE,
             pitch=TTS_PITCH,
+            volume="+0%",
             connector=connector,
-            connect_timeout=4.0,   # kết nối WebSocket tối đa 4s
-            receive_timeout=8.0,   # chờ dữ liệu audio tối đa 8s/câu
-            max_retries=1,         # fail nhanh, không retry vòng vòng
+            connect_timeout=int(20),   # BẮT BUỘC int: kết nối WebSocket tối đa 20s
+            receive_timeout=int(20),   # BẮT BUỘC int: chờ dữ liệu audio tối đa 20s/câu
+            max_retries=2,             # retry nội bộ 2 lần khi WebSocket sụp
         )
+        submaker = edge_tts.SubMaker()  # thu thập WordBoundary -> mốc thời gian từng từ
         audio_bytes = bytearray()
+        words: list[WordTiming] = []
+
         async for chunk in communicate.stream():
-            # edge-tts stream nhiều loại gói: "audio" (MP3) và "WordBoundary" (metadata)
+            # edge-tts stream 2 loại gói: "audio" (dữ liệu MP3) + "WordBoundary" (metadata)
             if chunk.get("type") == "audio":
                 audio_bytes.extend(chunk["data"])
+            elif chunk.get("type") == "WordBoundary":
+                submaker.feed(chunk)
+                # offset/duration đơn vị 100-nanosecond (tick) -> mili giây
+                words.append(
+                    WordTiming(
+                        word=str(chunk.get("text", "")),
+                        start_ms=round(chunk.get("offset", 0) / 10_000, 1),
+                        duration_ms=round(chunk.get("duration", 0) / 10_000, 1),
+                    )
+                )
+
         if not audio_bytes:
             raise RuntimeError("edge-tts stream kết thúc nhưng không có byte audio nào")
-        return bytes(audio_bytes)
+        return bytes(audio_bytes), words
     finally:
         await connector.close()
 
 
-async def _synthesize_with_edge_tts(speech_text: str, voice: str) -> Optional[str]:
-    """Tổng hợp toàn bộ văn bản bằng edge-tts (tách câu song song nếu dài)."""
+async def _synthesize_with_edge_tts(
+    speech_text: str, voice: str
+) -> tuple[str, list[WordTiming]]:
+    """Tổng hợp toàn bộ văn bản bằng edge-tts (tách câu song song nếu dài).
+
+    Trả về (data URL MP3 Base64, danh sách mốc từ đã ghép theo đúng trình tự audio).
+    Với nhiều câu song song: mốc từ của câu sau được dịch theo thời lượng audio
+    của các câu trước (MP3 CBR 48kbps -> 6 bytes/ms).
+    """
     chunks = split_into_sentences(speech_text)
 
     if len(chunks) == 1:
-        # Câu ngắn: 1 request duy nhất, timeout vừa đủ cho mạng chập chờn
-        audio_bytes = await asyncio.wait_for(
+        audio_bytes, words = await asyncio.wait_for(
             _synthesize_edge_chunk(chunks[0], voice),
             timeout=TTS_TIMEOUT_SECONDS,
         )
     else:
         # Truyện dài: tổng hợp SONG SONG từng câu -> ghép lại theo đúng thứ tự.
-        # Tổng thời gian ≈ câu chậm nhất thay vì tổng tất cả các câu.
-        logger.info("edge-tts: tách %d câu, tổng hợp song song (giọng %s)", len(chunks), voice)
+        logger.info(
+            "edge-tts: tách %d câu, tổng hợp song song (giọng %s)", len(chunks), voice
+        )
         results = await asyncio.wait_for(
-            asyncio.gather(
-                *(_synthesize_edge_chunk(chunk, voice) for chunk in chunks)
-            ),
+            asyncio.gather(*(_synthesize_edge_chunk(chunk, voice) for chunk in chunks)),
             timeout=TTS_LONG_TIMEOUT_SECONDS,
         )
-        audio_bytes = b"".join(results)
+        audio_bytes = b"".join(chunk_audio for chunk_audio, _ in results)
+        # Ghép mốc từ: dịch mốc thời gian của câu sau theo thời lượng audio trước đó
+        words = []
+        cumulative_ms = 0.0
+        for chunk_audio, chunk_words in results:
+            for word in chunk_words:
+                words.append(
+                    WordTiming(
+                        word=word["word"],
+                        start_ms=round(word["start_ms"] + cumulative_ms, 1),
+                        duration_ms=word["duration_ms"],
+                    )
+                )
+            cumulative_ms += len(chunk_audio) / _MP3_BYTES_PER_MS
 
     encoded = base64.b64encode(audio_bytes).decode("ascii")
-    return f"data:audio/mp3;base64,{encoded}"
-
-
-def _pcm_to_wav_bytes(pcm_data: bytes, sample_rate: int = 24000) -> bytes:
-    """Bọc PCM 16-bit mono thô của Gemini TTS thành file WAV chuẩn (stdlib `wave`).
-
-    Trình duyệt (decodeAudioData) đọc WAV native 100%, không cần ffmpeg.
-    """
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav_file:
-        wav_file.setnchannels(1)        # mono
-        wav_file.setsampwidth(2)        # 16-bit
-        wav_file.setframerate(sample_rate)  # Gemini TTS mặc định 24kHz
-        wav_file.writeframes(pcm_data)
-    buffer.seek(0)
-    return buffer.read()
-
-
-async def _synthesize_gemini_tts(speech_text: str, voice: str) -> Optional[str]:
-    """LỚP DỰ PHÒNG 2: Gemini Native TTS — giọng NAM/NỮ THẬT theo đúng lựa chọn.
-
-    Dùng chính GEMINI_API_KEY của dự án. Anh Bibo -> Charon (nam trầm),
-    Chị Bibo -> Kore (nữ ấm). Output PCM 24kHz -> WAV -> Base64 data URL.
-    """
-    if not GEMINI_API_KEY:
-        logger.warning("Bỏ qua Gemini TTS fallback: chưa có GEMINI_API_KEY.")
-        return None
-
-    gemini_voice = GEMINI_TTS_VOICE_MAP.get(voice, "Kore")
-    try:
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        response = await asyncio.wait_for(
-            client.aio.models.generate_content(
-                model=GEMINI_TTS_MODEL,
-                contents=f"Đọc diễn cảm, ấm áp cho trẻ em nghe: {speech_text}",
-                config=types.GenerateContentConfig(
-                    response_modalities=["AUDIO"],
-                    speech_config=types.SpeechConfig(
-                        voice_config=types.VoiceConfig(
-                            prebuilt_voice_config=types.PrebuiltVoiceConfig(
-                                voice_name=gemini_voice,
-                            )
-                        )
-                    ),
-                ),
-            ),
-            timeout=GEMINI_TTS_TIMEOUT_SECONDS,
-        )
-
-        # Lấy khối audio đầu tiên trong response
-        parts = response.candidates[0].content.parts
-        pcm_data = next(
-            (part.inline_data.data for part in parts if part.inline_data),
-            None,
-        )
-        if not pcm_data:
-            raise RuntimeError("Gemini TTS không trả về dữ liệu audio")
-
-        wav_bytes = _pcm_to_wav_bytes(pcm_data)
-        encoded = base64.b64encode(wav_bytes).decode("ascii")
-        return f"data:audio/wav;base64,{encoded}"
-    except Exception as exc:
-        # Dùng repr(e): TimeoutError() in str() ra CHUỖI RỖNG gây khó debug
-        logger.warning("Gemini TTS fallback (%s) thất bại: %r", gemini_voice, exc)
-        print(f"DEBUG ERROR Gemini TTS: {exc!r}")
-        return None
+    return f"data:audio/mp3;base64,{encoded}", words
 
 
 async def _synthesize_gtts_to_data_url(speech_text: str) -> Optional[str]:
-    """LỚP CỨU CÁNH CUỐI (CHỈ GIỌNG NỮ): Google Translate TTS qua gTTS.
+    """LỚP DỰ PHÒNG 2: Google Translate TTS (gTTS) khi edge-tts nghẽn mạng.
 
-    gTTS chỉ có 1 giọng nữ tiếng Việt nên TUYỆT ĐỐI không dùng cho "Anh Bibo"
-    (không bao giờ dùng giọng nữ giả giọng nam).
+    gTTS chậm hơn nhưng cực kỳ ổn định (kết nối Google). Không cần ffmpeg/pydub —
+    ghi MP3 thẳng vào io.BytesIO rồi encode Base64.
     """
     loop = asyncio.get_running_loop()
 
     def _create_gtts_audio() -> bytes:
+        # gTTS chỉ chạy đồng bộ -> đưa vào thread pool để không chặn event loop
         tts = gTTS(text=speech_text, lang="vi", slow=False)
         mp3_io = io.BytesIO()
         tts.write_to_fp(mp3_io)
@@ -339,51 +329,63 @@ async def _synthesize_gtts_to_data_url(speech_text: str) -> Optional[str]:
         encoded = base64.b64encode(audio_bytes).decode("ascii")
         return f"data:audio/mp3;base64,{encoded}"
     except Exception as exc:
+        # repr(e): str(TimeoutError()) in ra CHUỖI RỖNG gây khó debug
         logger.warning("gTTS fallback thất bại: %r", exc)
         print(f"DEBUG ERROR gTTS: {exc!r}")
         return None
 
 
-async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:
-    """Chuyển câu trả lời của Bibo thành audio Base64 Data URL (hoặc None nếu thất bại).
+async def text_to_speech(text: str, voice: Optional[str] = None) -> TtsResult:
+    """Chuyển câu trả lời của Bibo thành audio Base64 + mốc thời gian từng từ.
 
-    Chuỗi fallback: edge-tts (giọng thật) -> Gemini TTS (giọng thật Charon/Kore)
-    -> gTTS (chỉ giọng nữ). Trả về None chỉ khi mọi lớp đều sập.
+    Chuỗi fallback 3 lớp:
+      Lớp 1: edge-tts (timeout 20s, retry 2 lần) — giọng nam/nữ thật + word timings.
+      Lớp 2: gTTS lang='vi' — khi edge-tts nghẽn mạng (không có word timings).
+      Lớp 3: trả về audio None — Frontend kích hoạt Web Speech API.
+
+    Returns:
+        TtsResult {"audio_base64": data URL hoặc None, "words": [WordTiming, ...]}
     """
+    empty: TtsResult = {"audio_base64": None, "words": []}
+
     speech_text = clean_text_for_speech(text)
     if not speech_text:
-        return None
+        return empty
 
     chosen_voice = (voice or TTS_VOICE).strip() or TTS_VOICE
     print(f"🎤 Đang tạo giọng: {chosen_voice}")
 
-    # --- Lớp 1: edge-tts (giọng Microsoft thật, nhanh) ---
-    try:
-        result = await _synthesize_with_edge_tts(speech_text, chosen_voice)
-        if result:
-            return result
-    except Exception as exc:
-        # repr(e) để không bao giờ log chuỗi rỗng như str(TimeoutError())
-        logger.warning("edge-tts giọng %s thất bại: %r", chosen_voice, exc)
-        print(f"DEBUG ERROR edge-tts: {exc!r}")
+    # --- Lớp 1: edge-tts (giọng Microsoft thật, timeout 20s, retry 2 lần) ---
+    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
+        try:
+            data_url, words = await _synthesize_with_edge_tts(speech_text, chosen_voice)
+            return {"audio_base64": data_url, "words": words}
+        except Exception as exc:
+            # repr(e) để không bao giờ log chuỗi rỗng như str(TimeoutError())
+            logger.warning(
+                "edge-tts giọng %s thất bại (lần %d/%d): %r",
+                chosen_voice,
+                attempt,
+                TTS_MAX_ATTEMPTS,
+                exc,
+            )
+            print(f"DEBUG ERROR edge-tts (lần {attempt}/{TTS_MAX_ATTEMPTS}): {exc!r}")
 
-    # --- Lớp 2: Gemini Native TTS (giọng nam/nữ THẬT, đúng giới tính) ---
-    print(f"🔄 edge-tts lỗi, chuyển Gemini TTS dự phòng (voice={chosen_voice})...")
-    gemini_result = await _synthesize_gemini_tts(speech_text, chosen_voice)
-    if gemini_result:
-        return gemini_result
+    # --- Lớp 2: gTTS dự phòng (không có word boundary -> Frontend tự đồng bộ
+    #     bằng AnalyserNode năng lượng âm thanh thời gian thực) ---
+    print(f"🔄 edge-tts lỗi, chuyển gTTS dự phòng (voice={chosen_voice})...")
+    gtts_result = await _synthesize_gtts_to_data_url(speech_text)
+    if gtts_result:
+        return {"audio_base64": gtts_result, "words": []}
 
-    # --- Lớp 3 (CHỈ GIỌNG NỮ): gTTS cứu cánh — tuyệt đối không giả giọng nam ---
-    if chosen_voice != MALE_VOICE_NAME:
-        print("🔄 Gemini TTS lỗi, chuyển gTTS cứu cánh cuối cùng...")
-        gtts_result = await _synthesize_gtts_to_data_url(speech_text)
-        if gtts_result:
-            return gtts_result
-    else:
-        logger.warning(
-            "Bỏ qua gTTS cho giọng nam %s (gTTS chỉ có giọng nữ — không giả giọng nam).",
-            chosen_voice,
-        )
+    # --- Lớp 3: trả về text, Frontend dùng Web Speech API ---
+    logger.error(
+        "TTS giọng %s thất bại trên mọi lớp — trả về chỉ văn bản.", chosen_voice
+    )
+    return empty
 
-    logger.error("TTS giọng %s thất bại trên mọi lớp — trả về chỉ văn bản.", chosen_voice)
-    return None
+
+async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:
+    """API tương thích ngược: chỉ lấy audio Base64 Data URL (hoặc None)."""
+    result = await text_to_speech(text, voice)
+    return result["audio_base64"]

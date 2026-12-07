@@ -289,6 +289,40 @@ def test_tools_compatible_with_google_genai_sdk() -> None:
     assert "Asia/Ho_Chi_Minh" in time_res
 
 
+def test_gemini_503_falls_back_to_next_model() -> None:
+    """503 UNAVAILABLE -> tự động thử model dự phòng, hội thoại không đứt quãng."""
+    api_503 = errors.APIError(
+        code=503,
+        response_json={"error": {"message": "The service is currently unavailable"}},
+    )
+    ok_response = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.Content(
+                    role="model",
+                    parts=[types.Part.from_text(text="Bibo vẫn ở đây nè!")],
+                ),
+                finish_reason=types.FinishReason.STOP,
+            )
+        ]
+    )
+    # Model chính 503 -> model dự phòng đầu tiên trả lời thành công
+    service, fake_models = _make_mock_service([api_503, ok_response])
+
+    async def _run():
+        # Gọi trực tiếp service.chat (bỏ qua tầng FastAPI)
+        return await service.chat(message="Chào Bibo", session_id="test-503")
+
+    # asyncio.sleep thật (0.8s backoff) được chấp nhận trong test
+    result = asyncio.run(_run())
+    assert result.reply == "Bibo vẫn ở đây nè!"
+    assert result.blocked is False
+    # 2 lần gọi generate_content: lần 1 model chính (503), lần 2 model dự phòng
+    assert len(fake_models.calls) == 2
+    assert fake_models.calls[0]["model"] == "gemini-1.5-flash"  # model chính của mock
+    assert fake_models.calls[1]["model"] == "gemini-2.0-flash"  # dự phòng đầu tiên
+
+
 # ==============================================================================
 # 6. KIỂM TRA ENDPOINT FASTAPI (/chat, /health, AFC, SAFETY BLOCK)
 # ==============================================================================
@@ -579,8 +613,8 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Câu ngắn edge-tts tối đa 8 giây — đủ an toàn cho mạng Việt Nam chập chờn."""
-    assert TTS_TIMEOUT_SECONDS <= 8.0
+    """edge-tts tối đa 20 giây/lần — đủ dư địa cho mạng Việt Nam chập chờn."""
+    assert TTS_TIMEOUT_SECONDS <= 20.0
 
 
 # ==============================================================================
@@ -595,9 +629,9 @@ import tts_service
 def _stub_tts_for_endpoint_tests(monkeypatch: pytest.MonkeyPatch):
     """Chặn mọi cuộc gọi TTS thật trong test endpoint (edge-tts cần mạng ngoài)."""
     async def _fake_tts(text: str, voice: Optional[str] = None):
-        return None
+        return {"audio_base64": None, "words": []}
 
-    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+    monkeypatch.setattr("main.text_to_speech", _fake_tts)
 
 
 def test_clean_text_for_speech_strips_markdown_latex_emoji() -> None:
@@ -623,8 +657,10 @@ class _FakeCommunicate:
 
     async def stream(self):
         yield {"type": "audio", "data": b"fake-mp3-part1-"}
-        yield {"type": "WordBoundary", "offset": 0}  # metadata phải bị bỏ qua
+        # Gói WordBoundary đầy đủ -> được thu thập thành mốc thời gian từ
+        yield {"type": "WordBoundary", "offset": 0, "duration": 2_500_000, "text": "Chào"}
         yield {"type": "audio", "data": b"part2"}
+        yield {"type": "WordBoundary", "offset": 3_000_000, "duration": 2_000_000, "text": "bé"}
 
 
 class _BrokenCommunicate:
@@ -665,6 +701,24 @@ def test_text_to_speech_base64_success(monkeypatch: pytest.MonkeyPatch) -> None:
     assert _FakeCommunicate.captured["voice"] == "vi-VN-HoaiMyNeural"
     assert "*" not in _FakeCommunicate.captured["text"]
     assert "🎈" not in _FakeCommunicate.captured["text"]
+    # connect_timeout / receive_timeout BẮT BUỘC kiểu int (edge-tts 7.x ném TypeError
+    # nếu truyền float như 4.0)
+    assert isinstance(_FakeCommunicate.captured["connect_timeout"], int)
+    assert isinstance(_FakeCommunicate.captured["receive_timeout"], int)
+
+
+def test_text_to_speech_returns_word_timings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """WordBoundary của edge-tts phải được trích thành mốc thời gian từng từ (ms)."""
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    result = asyncio.run(tts_service.text_to_speech("Chào bé nhé"))
+    assert result["audio_base64"] is not None
+    words = result["words"]
+    assert [w["word"] for w in words] == ["Chào", "bé"]
+    # offset/duration đơn vị 100-nanosecond -> đổi đúng ra mili giây
+    assert words[0]["start_ms"] == 0.0
+    assert words[0]["duration_ms"] == 250.0
+    assert words[1]["start_ms"] == 300.0
+    assert words[1]["duration_ms"] == 200.0
 
 
 def test_text_to_speech_base64_failure_and_empty(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -680,10 +734,10 @@ def test_chat_endpoint_returns_audio_base64(monkeypatch: pytest.MonkeyPatch) -> 
     """Endpoint /chat phải kèm audio_base64 (Data URL) trong response khi TTS thành công."""
     fake_audio_url = "data:audio/mp3;base64,RkFLRU1QMw=="
 
-    async def _fake_tts(text: str, voice: Optional[str] = None) -> str:
-        return fake_audio_url
+    async def _fake_tts(text: str, voice: Optional[str] = None) -> dict:
+        return {"audio_base64": fake_audio_url, "words": []}
 
-    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+    monkeypatch.setattr("main.text_to_speech", _fake_tts)
 
     simple_response = types.GenerateContentResponse(
         candidates=[
@@ -730,11 +784,11 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
     """Giọng bé chọn trên giao diện phải được truyền xuống edge-tts."""
     captured: dict[str, Any] = {}
 
-    async def _fake_tts(text: str, voice: Optional[str] = None) -> None:
+    async def _fake_tts(text: str, voice: Optional[str] = None) -> dict:
         captured["voice"] = voice
-        return None
+        return {"audio_base64": None, "words": []}
 
-    monkeypatch.setattr("main.text_to_speech_base64", _fake_tts)
+    monkeypatch.setattr("main.text_to_speech", _fake_tts)
 
     simple_response = types.GenerateContentResponse(
         candidates=[
@@ -769,78 +823,50 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_falls_back_to_gemini_when_edge_fails(
+def test_text_to_speech_falls_back_to_gtts_when_edge_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Mạng lag: edge-tts lỗi → chuyển sang Gemini TTS (giọng Charon/Kore THẬT)."""
+    """Chuỗi fallback: edge-tts lỗi 2 lần -> gTTS (lớp 2) trả audio Base64."""
 
-    gemini_called: list[str] = []
-
-    async def _always_fail_edge(text: str, voice: str):
-        raise RuntimeError("mạng chập chờn")
-
-    async def _fake_gemini(text: str, voice: str) -> str:
-        gemini_called.append(voice)
-        return "data:audio/wav;base64,ZmFrZS13YXY="
-
-    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _fake_gemini)
-
-    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
-    assert gemini_called == ["vi-VN-HoaiMyNeural"]
-    assert result is not None
-    assert result.startswith("data:audio/wav;base64,")
-
-
-def test_male_voice_never_falls_back_to_female_gtts(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Anh Bibo: edge-tts + Gemini TTS đều lỗi -> KHÔNG dùng gTTS nữ giả giọng nam."""
-
+    edge_calls: list[str] = []
     gtts_called: list[bool] = []
 
     async def _always_fail_edge(text: str, voice: str):
+        edge_calls.append(voice)
         raise RuntimeError("mạng chập chờn")
 
-    async def _always_fail_gemini(text: str, voice: str):
-        return None
-
-    async def _spy_gtts(text: str):
+    async def _fake_gtts(text: str) -> str:
         gtts_called.append(True)
-        return "data:audio/mp3;base64,ZmFrZQ=="
+        return "data:audio/mp3;base64,ZmFrZS1ndHRz"
 
     monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _always_fail_gemini)
-    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _spy_gtts)
+    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _fake_gtts)
+
+    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
+    # edge-tts thử đúng TTS_MAX_ATTEMPTS lần với ĐÚNG giọng đã chọn
+    assert edge_calls == ["vi-VN-HoaiMyNeural"] * tts_service.TTS_MAX_ATTEMPTS
+    assert gtts_called == [True]
+    assert result == "data:audio/mp3;base64,ZmFrZS1ndHRz"
+
+
+def test_text_to_speech_all_layers_fail_returns_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cả edge-tts lẫn gTTS đều lỗi -> trả None, Frontend dùng Web Speech API."""
+
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("mạng chập chờn")
+
+    async def _always_fail_gtts(text: str):
+        return None
+
+    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _always_fail_gtts)
 
     result = asyncio.run(
         tts_service.text_to_speech_base64("Chào bé", voice="vi-VN-NamMinhNeural")
     )
-    # Tuyệt đối không gọi gTTS cho giọng nam -> trả None (Frontend đọc dự phòng)
-    assert gtts_called == []
     assert result is None
-
-
-def test_female_voice_uses_gtts_as_last_resort(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Chị Bibo: cả edge-tts lẫn Gemini TTS lỗi -> gTTS nữ cứu cánh vẫn được dùng."""
-
-    async def _always_fail_edge(text: str, voice: str):
-        raise RuntimeError("mạng chập chờn")
-
-    async def _always_fail_gemini(text: str, voice: str):
-        return None
-
-    async def _fake_gtts(text: str) -> str:
-        return "data:audio/mp3;base64,ZmFrZS1ndHRz"
-
-    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gemini_tts", _always_fail_gemini)
-    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _fake_gtts)
-
-    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
-    assert result == "data:audio/mp3;base64,ZmFrZS1ndHRz"
 
 
 def test_split_into_sentences_chunks_long_story() -> None:

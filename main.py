@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from config import MAX_MESSAGE_LENGTH, TTS_AVAILABLE_VOICES, TTS_VOICE
 from gemini_service import BiboAssistantService, BiboServiceError
-from tts_service import text_to_speech_base64
+from tts_service import text_to_speech
 
 # Logger riêng cho Bibo, in ra console của uvicorn để dễ quan sát hiệu năng
 logger = logging.getLogger("bibo")
@@ -227,6 +227,14 @@ class ChatResponse(BaseModel):
             "'playful' (phiêu lưu vui nhộn / bài hát thiếu nhi)."
         ),
     )
+    tts_words: list[dict] = Field(
+        default_factory=list,
+        description=(
+            "Mốc thời gian từng từ trong audio (edge-tts WordBoundary): "
+            "[{word, start_ms, duration_ms}, ...]. Frontend dùng để Bibo nhún "
+            "đúng lúc từng từ phát ra."
+        ),
+    )
 
 
 class HealthResponse(BaseModel):
@@ -295,7 +303,9 @@ async def chat_with_bibo(
     # Truyện dài được tách câu tổng hợp song song; mọi lớp đều lỗi mới trả về None.
     tts_voice = payload.voice if payload.voice in TTS_AVAILABLE_VOICES else TTS_VOICE
     tts_start = time.perf_counter()
-    audio_base64 = await text_to_speech_base64(result.reply, voice=tts_voice)
+    tts_result = await text_to_speech(result.reply, voice=tts_voice)
+    audio_base64 = tts_result["audio_base64"]
+    tts_words = tts_result["words"]
     tts_seconds = time.perf_counter() - tts_start
 
     total_seconds = time.perf_counter() - request_start
@@ -322,6 +332,7 @@ async def chat_with_bibo(
         mode=content_mode["mode"],
         song_query=content_mode["song_query"],
         bgm_mood=content_mode["bgm_mood"],
+        tts_words=tts_words,
     )
 
 
