@@ -6,7 +6,7 @@
  * - onReplayAudio: hàm phát lại giọng nói của Bibo cho tin nhắn này
  */
 
-import { Volume2 } from "lucide-react";
+import { RotateCcw, Volume2 } from "lucide-react";
 import SongPlayerCard from "./SongPlayerCard";
 import { renderMessageText } from "../utils/formatMessage";
 
@@ -18,7 +18,7 @@ const TOOL_BADGES = {
   get_current_weather: { icon: "🌦️", label: "Bibo vừa xem thời tiết" },
 };
 
-export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
+export default function ChatBubble({ message, onReplayAudio, onReplayText, onRetryTts }) {
   const isUser = message.role === "user";
 
   return (
@@ -50,12 +50,29 @@ export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
           {/* Nội dung tin nhắn (giữ nguyên xuống dòng) */}
           <p className="whitespace-pre-wrap">{message.text}</p>
 
-          {/* Thẻ phát nhạc YouTube mini khi Bibo vừa hát/mở bài hát cho bé */}
-          {!isUser && message.songQuery && (
-            <SongPlayerCard
-              songQuery={message.songQuery}
-              replyText={message.text} // quét lời bài hát để khớp ĐÚNG video
-            />
+          {/* Thẻ phát nhạc YouTube: media có cấu trúc từ Backend (video_id chỉ
+              khi đã xác minh embeddable; chưa xác minh -> nút tìm trên YouTube) */}
+          {!isUser && (message.media || message.songQuery) && (
+            <SongPlayerCard media={message.media} songQuery={message.songQuery} />
+          )}
+
+          {/* Anh Bibo chưa sẵn sàng: KHÔNG giả giọng nam bằng giọng nữ */}
+          {!isUser && message.maleUnavailable && (
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-sky-50/80 px-3 py-2">
+              <p className="text-sm font-semibold text-sky-700">
+                Anh Bibo tạm thời chưa sẵn sàng 🔧
+              </p>
+              {onRetryTts && (
+                <button
+                  type="button"
+                  onClick={() => onRetryTts(message.id, message.text)}
+                  className="inline-flex items-center gap-1 rounded-full bg-sky-400 px-3 py-1 text-xs font-bold text-white transition hover:bg-sky-500 active:scale-95"
+                  aria-label="Thử lại giọng Anh Bibo"
+                >
+                  <RotateCcw size={13} strokeWidth={2.5} aria-hidden="true" /> Thử lại
+                </button>
+              )}
+            </div>
           )}
 
           {/* Huy hiệu nhỏ cho biết Bibo đã dùng công cụ nào */}

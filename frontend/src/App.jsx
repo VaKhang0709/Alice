@@ -1,11 +1,17 @@
 import { RefreshCw, Send, Volume2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chatWithBibo, resetSession } from "./api";
+import { chatWithBibo, fetchLocation, resetSession, retryTts } from "./api";
 import Avatar3D from "./components/Avatar3D";
 import ChatBubble from "./components/ChatBubble";
 import MicButton from "./components/MicButton";
 import StatusIndicator from "./components/StatusIndicator";
-import { playVoice, setWordTimings, speakBrowserVoice, stopVoice } from "./utils/audioAnalyzer";
+import {
+  hasMaleVietnameseVoice,
+  playVoice,
+  setWordTimings,
+  speakBrowserVoice,
+  stopVoice,
+} from "./utils/audioAnalyzer";
 import { startBgm, stopBgm } from "./utils/bgm";
 import { playBlip, playPop } from "./utils/sound";
 
@@ -188,49 +194,19 @@ export default function App() {
     }
   }, [avatarStatus, bgmMood]);
 
-  // TỰ DÒ VỊ TRÍ BÉ: ưu tiên gọi ipapi.co (nhanh, không cần quyền), 
-  // nếu thất bại thì thử geolocation (chính xác hơn nhưng cần quyền).
-  // Chỉ lấy tên tỉnh/thành để gợi ý thời tiết — KHÔNG lưu trữ thông tin riêng tư.
+  // TỰ DÒ VỊ TRÍ BÉ — QUA BACKEND để chống spam ipapi.co (HTTP 429):
+  // backend cache theo IP 6 giờ + tôn trọng Retry-After; Frontend chỉ gọi
+  // TỐI ĐA 1 LẦN mỗi phiên (sessionStorage). Browser Geolocation chỉ là fallback
+  // (tự xin quyền của bé). Không dò được -> giữ địa điểm mặc định, ghi rõ.
   useEffect(() => {
     let cancelled = false;
-    const applyCity = (name) => {
-      if (!cancelled && typeof name === "string" && name.trim()) {
-        setCity(name.trim());
+    fetchLocation().then((location) => {
+      if (cancelled || !location) return;
+      if (location.city) {
+        setCity(location.city);
       }
-    };
-    
-    // Bước 1: Thử ipapi.co trước (nhanh, không cần xin quyền)
-    fetch("https://ipapi.co/json/")
-      .then((res) => res.json())
-      .then((data) => {
-        const cityName = data.city || data.region;
-        if (cityName) {
-          applyCity(cityName);
-        } else {
-          throw new Error("ipapi không trả về city");
-        }
-      })
-      .catch(() => {
-        // Bước 2: ipapi lỗi -> thử geolocation (cần quyền của bé)
-        if (navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (position) => {
-              const { latitude, longitude } = position.coords;
-              fetch(
-                `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${latitude}&longitude=${longitude}&localityLanguage=vi`,
-              )
-                .then((res) => res.json())
-                .then((data) =>
-                  applyCity(data.city || data.locality || data.principalSubdivision),
-                )
-                .catch(() => {});
-            },
-            () => {}, // Từ chối quyền -> không sao, dùng fallback text
-            { timeout: 4000 },
-          );
-        }
-      });
-
+      // Không có city -> giữ "" để chip hiển thị "Thời tiết (mặc định Hà Nội)"
+    });
     return () => {
       cancelled = true;
     };
@@ -239,9 +215,15 @@ export default function App() {
   // ------------------------- PHÁT GIỌNG NÓI BIBO (KÈM LIP-SYNC) -------------------------
   // Audio chạy qua AnalyserNode của audioAnalyzer để nhân vật 3D nhép miệng theo tiếng nói
   const playVoiceReply = useCallback((dataUrl, words) => {
+    stopVoice(); // Dừng MP3 + hủy utterance cũ trước khi phát — không chồng âm
     if (words) setWordTimings(words); // Nạp lại mốc từ khi bé bấm "nghe lại"
     const audio = playVoice(dataUrl);
-    if (!audio) return;
+    if (!audio) {
+      // Backend báo thành công nhưng Frontend KHÔNG phát được -> log lỗi cụ thể
+      console.error("[TTS] Không phát được audio (decode/play lỗi?) — dataUrl hợp lệ:",
+        typeof dataUrl === "string" && dataUrl.startsWith("data:audio"));
+      return;
+    }
     setIsSpeaking(true);
     const handleDone = () => {
       setIsSpeaking(false);
@@ -277,10 +259,48 @@ export default function App() {
 
   const handleSelectVoice = useCallback(
     (voiceId) => {
+      stopVoice(); // Dừng MP3 + hủy utterance + dọn queue trước khi đổi giọng
+      setIsSpeaking(false);
+      setSpeakingMood(null);
       setVoice(voiceId);
       previewVoice(voiceId); // Bấm đổi giọng là nghe thử luôn
     },
     [previewVoice],
+  );
+
+  // NÚT "THỬ LẠI" khi Anh Bibo chưa sẵn sàng: gọi POST /tts (backend có cache)
+  const handleRetryTts = useCallback(
+    async (messageId, text) => {
+      try {
+        const data = await retryTts(text, voice);
+        console.log(
+          `[TTS retry] provider=${data.tts?.provider} actual_voice=${data.tts?.actual_voice} ` +
+            `status=${data.tts?.status} elapsed=${data.tts?.elapsed_ms}ms`,
+        );
+        if (data.audio_base64) {
+          // Thành công: gắn audio vào tin nhắn và phát luôn
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId
+                ? { ...m, audio: data.audio_base64, ttsWords: data.tts_words || [], maleUnavailable: false }
+                : m,
+            ),
+          );
+          setWordTimings(data.tts_words || []);
+          playVoiceReply(data.audio_base64);
+        } else if (data.tts?.status !== "male_unavailable") {
+          // Giọng nữ fallback: đọc bằng trình duyệt như thường
+          setMessages((prev) =>
+            prev.map((m) => (m.id === messageId ? { ...m, maleUnavailable: false } : m)),
+          );
+          speakFallbackReply(text);
+        }
+        // Vẫn male_unavailable -> giữ nguyên thông báo + nút thử lại
+      } catch (error) {
+        console.error("[TTS retry] lỗi mạng:", error.message);
+      }
+    },
+    [playVoiceReply, speakFallbackReply, voice],
   );
 
   // Bibo nhảy mừng xoay vòng khi câu trả lời chứa lời chúc mừng / khen ngợi
@@ -322,6 +342,18 @@ export default function App() {
           setSessionId(data.session_id);
         }
 
+        // Metadata TTS: provider/voice THỰC TẾ (dev log; production không lộ key)
+        const ttsMeta = data.tts || null;
+        if (ttsMeta) {
+          console.log(
+            `[TTS] provider=${ttsMeta.provider} | actual_voice=${ttsMeta.actual_voice} ` +
+              `| status=${ttsMeta.status} | elapsed=${ttsMeta.elapsed_ms}ms`,
+          );
+        }
+        // Giọng nam thật không khả dụng: KHÔNG tự động phát giọng nữ thay thế
+        const maleUnavailable =
+          ttsMeta?.status === "male_unavailable" && !hasMaleVietnameseVoice();
+
         setMessages((prev) => [
           ...prev,
           {
@@ -331,8 +363,11 @@ export default function App() {
             audio: data.audio_base64,
             ttsWords: data.tts_words || [], // mốc từng từ cho nút "nghe lại"
             toolsUsed: data.tools_used || [],
-            // Thẻ nhạc YouTube mini khi bé yêu cầu bài hát cụ thể
+            // Thẻ nhạc YouTube: media có cấu trúc (video_id CHỈ khi đã xác minh)
+            media: data.mode === "song" ? data.media || null : null,
             songQuery: data.mode === "song" ? data.song_query || null : null,
+            // "Anh Bibo tạm thời chưa sẵn sàng" + nút thử lại (không giả giọng nam)
+            maleUnavailable,
           },
         ]);
 
@@ -346,12 +381,19 @@ export default function App() {
         if (data.bgm_mood) setBgmMood(data.bgm_mood); // gentle / adventure / playful
         pendingMoodRef.current = null;
         if (data.audio_base64) {
-          // Nạp mốc thời gian từng từ (edge-tts WordBoundary) TRƯỚC khi phát:
+          // Backend trả MP3 hợp lệ -> PHÁT ĐÚNG audio đó, không chuyển Web Speech
+          // Nạp mốc thời gian từng từ (WordBoundary) TRƯỚC khi phát:
           // Bibo nhún chính xác 100% theo từng từ — hết từ là đứng yên tự nhiên
           setWordTimings(data.tts_words || []);
-          playVoiceReply(data.audio_base64); // Giọng edge-tts thật + đồng bộ từng từ
+          playVoiceReply(data.audio_base64);
+        } else if (ttsMeta?.status === "male_unavailable") {
+          // Giọng nam thật hết cách: chỉ đọc bằng Web Speech nếu trình duyệt có
+          // ĐÚNG giọng nam tiếng Việt; nếu không -> im lặng + UI báo chưa sẵn sàng
+          if (!maleUnavailable) {
+            speakFallbackReply(data.reply);
+          }
         } else {
-          speakFallbackReply(data.reply); // Dự phòng: giọng trình duyệt vi-VN
+          speakFallbackReply(data.reply); // Dự phòng giọng nữ: trình duyệt vi-VN
         }
 
         // Câu trả lời có lời chúc mừng/khen ngợi -> Bibo nhảy mừng xoay 360 độ
@@ -451,7 +493,7 @@ export default function App() {
   const quickPrompts = [
     {
       icon: "🌦️",
-      label: city ? `Thời tiết tại ${city}` : "Xem thời tiết",
+      label: city ? `Thời tiết tại ${city}` : "Thời tiết (mặc định Hà Nội)",
       text: city
         ? `Bibo ơi, thời tiết ở ${city} hôm nay thế nào?`
         : "Bibo ơi, thời tiết hôm nay thế nào?",
@@ -532,6 +574,7 @@ export default function App() {
                 message={message}
                 onReplayAudio={playVoiceReply}
                 onReplayText={speakFallbackReply}
+                onRetryTts={handleRetryTts}
               />
             ))}
 

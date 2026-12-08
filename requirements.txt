@@ -20,5 +20,8 @@ pytest>=8.0.0
 # Chuyển văn bản thành giọng nói tiếng Việt (Text-to-Speech) cho Bibo
 edge-tts>=7.0.0
 
-# Dự phòng TTS (Google Translate) khi edge-tts sập mạng — KHÔNG cần pydub/ffmpeg
-gTTS>=2.5.4
+# Azure AI Speech — provider TTS CHÍNH THỨC (giọng vi-VN-NamMinhNeural nam /
+# vi-VN-HoaiMyNeural nữ, word boundary timestamps). Cần AZURE_SPEECH_KEY +
+# AZURE_SPEECH_REGION trong .env backend; thiếu thì provider báo missing_credentials.
+# (API đã kiểm chứng bằng import thật với bản 1.53.1)
+azure-cognitiveservices-speech>=1.53.0

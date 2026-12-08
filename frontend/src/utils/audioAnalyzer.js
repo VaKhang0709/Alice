@@ -183,15 +183,16 @@ function pickBrowserVoice(voiceId) {
     );
     if (!viVoices.length) return null;
     if (voiceId === "vi-VN-NamMinhNeural") {
-      // "Anh Bibo": tìm voice NAM tiếng Việt native của Microsoft trên Windows
-      // ("Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)") hoặc bất kỳ
-      // voice tiếng Việt nào có dấu hiệu giọng nam
+      // "Anh Bibo": CHỈ chấp nhận voice NAM tiếng Việt thật ("Microsoft NamMinh
+      // Online (Natural) - Vietnamese (Vietnam)" trên Windows). TUYỆT ĐỐI không
+      // chọn đại một voice vi-VN (thường là HoaiMy nữ) rồi gọi đó là giọng nam —
+      // trả null để Frontend hiển thị "Anh Bibo tạm thời chưa sẵn sàng".
       return (
-        viVoices.find((v) => /namminh/i.test(v.name)) || // "Microsoft NamMinh Online (Natural)"
+        viVoices.find((v) => /namminh/i.test(v.name)) ||
         viVoices.find((v) => /nam/i.test(v.name)) ||
         viVoices.find((v) => /minh/i.test(v.name)) ||
         viVoices.find((v) => /male|an\b/i.test(v.name) && !/female/i.test(v.name)) ||
-        viVoices[0]
+        null
       );
     }
     // "Chị Bibo": ưu tiên voice nữ tiếng Việt (HoaiMy / "Nữ" / Nu / Female)
@@ -203,6 +204,14 @@ function pickBrowserVoice(voiceId) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Kiểm tra trình duyệt có sẵn giọng NAM tiếng Việt thật không (dùng cho quyết
+ * định hiển thị "Anh Bibo tạm thời chưa sẵn sàng" thay vì giả giọng nam).
+ */
+export function hasMaleVietnameseVoice() {
+  return pickBrowserVoice("vi-VN-NamMinhNeural") !== null;
 }
 
 /**

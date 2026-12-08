@@ -16,6 +16,7 @@ import time
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, field_validator
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 from config import MAX_MESSAGE_LENGTH, TTS_AVAILABLE_VOICES, TTS_VOICE
 from gemini_service import BiboAssistantService, BiboServiceError
 from tts_service import text_to_speech
+from song_catalog import resolve_song_media
 
 # Logger riêng cho Bibo, in ra console của uvicorn để dễ quan sát hiệu năng
 logger = logging.getLogger("bibo")
@@ -253,6 +255,25 @@ class ChatResponse(BaseModel):
         default="",
         description="Mã giọng TTS đã dùng cho request này (để Frontend fallback đúng giọng).",
     )
+    tts: Optional[dict] = Field(
+        default=None,
+        description=(
+            "Metadata TTS bắt buộc: {status, provider, requested_voice, "
+            "actual_voice, gender, fallback_reason, elapsed_ms}. status="
+            "'male_unavailable' nghĩa là không còn provider giọng nam thật — "
+            "Frontend phải hiển thị 'Anh Bibo tạm thời chưa sẵn sàng' + nút "
+            "thử lại, TUYỆT ĐỐI không phát giọng nữ thay thế."
+        ),
+    )
+    media: Optional[dict] = Field(
+        default=None,
+        description=(
+            "Media có cấu trúc cho bài hát (nếu mode='song'): {type, song_id, "
+            "title, video_id, watch_url, search_url}. video_id chỉ khác null "
+            "khi video đã xác minh embeddable; nếu null Frontend chỉ hiện nút "
+            "'Tìm bài trên YouTube'."
+        ),
+    )
 
 
 class HealthResponse(BaseModel):
@@ -289,6 +310,107 @@ async def health_check(
         model=service.model_name,
         api_key_configured=service.is_configured,
     )
+
+
+# ==============================================================================
+# /location — Dò vị trí QUA BACKEND để chống spam ipapi.co (HTTP 429)
+# ==============================================================================
+# Quy tắc:
+#   - ipapi.co được gọi QUA BACKEND với IP của client (X-Forwarded-For /
+#     request.client), cache theo IP với TTL 6 giờ -> tối đa 1 lần/IP/6h.
+#   - Tôn trọng HTTP 429: đọc Retry-After, bật "đèn đỏ" toàn cục trong khoảng
+#     thời gian đó -> KHÔNG retry liên tục.
+#   - Timeout ngắn 2.5s; lỗi định vị KHÔNG BAO GIỜ làm hỏng chat/TTS.
+#   - Không xác định được -> trả city=None + default_city="Hà Nội" ghi rõ là
+#     địa điểm MẶC ĐỊNH, không ngụ ý đó là vị trí thật của bé.
+
+_LOCATION_CACHE_TTL_SECONDS = 6 * 3600  # cache theo IP trong 6 giờ
+_location_cache: dict[str, tuple[float, dict]] = {}
+_ipapi_blocked_until = 0.0  # time.time() mốc hết "đèn đỏ" 429
+
+
+class LocationResponse(BaseModel):
+    """Kết quả dò vị trí cho gợi ý thời tiết."""
+
+    city: Optional[str] = Field(
+        default=None, description="Tỉnh/thành dò được, None nếu không xác định."
+    )
+    default_city: str = Field(
+        default="Hà Nội",
+        description="Địa điểm MẶC ĐỊNH khi không dò được (ghi rõ, không ngụ ý là vị trí thật).",
+    )
+    source: str = Field(
+        default="default",
+        description="Nguồn vị trí: 'ipapi' | 'cache' | 'default' (không dò được).",
+    )
+
+
+@app.get("/location", response_model=LocationResponse, tags=["Tiện ích"])
+async def detect_location(request: Request) -> LocationResponse:
+    """Dò tỉnh/thành của bé qua ipapi.co — tối đa 1 lần/IP/6 giờ, tôn trọng 429."""
+    global _ipapi_blocked_until
+
+    # IP client: ưu tiên X-Forwarded-For (khi chạy sau proxy), fallback socket
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client_ip = forwarded.split(",")[0].strip() or (request.client.host if request.client else "")
+    if not client_ip or client_ip in ("127.0.0.1", "::1", "localhost"):
+        # IP nội bộ không dò được vị trí -> trả mặc định, KHÔNG gọi ipapi
+        return LocationResponse(city=None, source="default")
+
+    # Cache theo IP — mỗi IP chỉ gọi ipapi tối đa 1 lần mỗi 6 giờ
+    cached = _location_cache.get(client_ip)
+    if cached and time.time() - cached[0] < _LOCATION_CACHE_TTL_SECONDS:
+        return LocationResponse(city=cached[1].get("city"), source="cache")
+
+    # Tôn trọng HTTP 429 / Retry-After: đang "đèn đỏ" thì không gọi nữa
+    if time.time() < _ipapi_blocked_until:
+        return LocationResponse(city=None, source="default")
+
+    try:
+        response = httpx.get(f"https://ipapi.co/json/{client_ip}/", timeout=2.5)
+        if response.status_code == 429:
+            # Đọc Retry-After (giây); mặc định chặn 10 phút nếu header thiếu
+            retry_after = int(response.headers.get("Retry-After", "600"))
+            _ipapi_blocked_until = time.time() + retry_after
+            logger.warning("ipapi.co trả 429 — tạm ngừng gọi %d giây.", retry_after)
+            print(f"DEBUG ERROR ipapi 429: Retry-After={retry_after}s")
+            return LocationResponse(city=None, source="default")
+        response.raise_for_status()
+        data = response.json()
+        city = data.get("city") or data.get("region")
+        if isinstance(city, str) and city.strip():
+            _location_cache[client_ip] = (time.time(), {"city": city.strip()})
+            return LocationResponse(city=city.strip(), source="ipapi")
+    except Exception as exc:
+        logger.warning("Dò vị trí qua ipapi thất bại: %r", exc)
+        print(f"DEBUG ERROR /location: {exc!r}")
+    return LocationResponse(city=None, source="default")
+
+
+class TtsRetryRequest(BaseModel):
+    """Yêu cầu thử lại TTS (nút "Thử lại" khi Anh Bibo chưa sẵn sàng)."""
+
+    text: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH * 4)
+    voice: str = Field(default=TTS_VOICE)
+
+
+@app.post("/tts", tags=["Giọng nói"])
+async def retry_tts(payload: TtsRetryRequest) -> dict:
+    """Tổng hợp lại giọng nói cho một câu (nút "Thử lại" ở Frontend).
+
+    Cache theo (provider + voice + văn bản chuẩn hóa) nên câu đã tổng hợp
+    thành công trước đó được trả về TỨC THÌ mà không gọi lại provider.
+    """
+    tts_voice = payload.voice if payload.voice in TTS_AVAILABLE_VOICES else TTS_VOICE
+    result = await text_to_speech(payload.text, voice=tts_voice)
+    return {
+        "audio_base64": result["audio_base64"],
+        "audio_mime": result["audio_mime"],
+        "tts_words": result["words"],
+        "client_fallback": result["client_fallback"],
+        "voice": result["voice"],
+        "tts": result["tts"],
+    }
 
 
 @app.post("/chat", response_model=ChatResponse, tags=["Trò chuyện"])
@@ -341,6 +463,13 @@ async def chat_with_bibo(
 
     # Nhận diện chế độ nội dung (truyện/bài hát) để Frontend bật nhạc nền & thẻ YouTube
     content_mode = detect_content_mode(payload.message)
+    # Structured media: video_id CHỈ khi đã xác minh embeddable (YouTube Data API);
+    # bài không có trong catalog -> chỉ trả search_url, KHÔNG phát bài khác thay thế
+    media = (
+        resolve_song_media(content_mode["song_query"], result.reply)
+        if content_mode["mode"] == "song"
+        else None
+    )
 
     return ChatResponse(
         reply=result.reply,
@@ -354,6 +483,8 @@ async def chat_with_bibo(
         tts_words=tts_words,
         client_fallback=client_fallback,
         voice=tts_voice,
+        tts=tts_result.get("tts"),
+        media=media,
     )
 
 

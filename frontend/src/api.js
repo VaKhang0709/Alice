@@ -50,3 +50,43 @@ export async function resetSession(sessionId) {
   const response = await fetch(`${API_URL}/chat/${sessionId}`, { method: "DELETE" });
   return response.ok;
 }
+
+/**
+ * Dò vị trí QUA BACKEND (chống spam ipapi.co -> HTTP 429):
+ * backend cache theo IP 6 giờ và tôn trọng Retry-After.
+ * Frontend chỉ gọi TỐI ĐA 1 LẦN mỗi phiên (sessionStorage).
+ *
+ * @returns {Promise<{city: string|null, default_city: string, source: string}>}
+ */
+export async function fetchLocation() {
+  const SESSION_KEY = "bibo_location_fetched";
+  try {
+    if (sessionStorage.getItem(SESSION_KEY)) return null; // đã dò trong phiên này
+    sessionStorage.setItem(SESSION_KEY, "1");
+    const response = await fetch(`${API_URL}/location`);
+    if (!response.ok) return null;
+    return await response.json();
+  } catch {
+    return null; // lỗi định vị không bao giờ được phép làm hỏng chat/TTS
+  }
+}
+
+/**
+ * Thử lại TTS cho một câu (nút "Thử lại" khi Anh Bibo chưa sẵn sàng).
+ * Backend có cache nên câu đã tổng hợp được sẽ trả về tức thì.
+ *
+ * @param {string} text - Câu cần tổng hợp giọng
+ * @param {string} voice - Giọng bé đang chọn
+ * @returns {Promise<{audio_base64: string|null, tts: object, tts_words: Array}>}
+ */
+export async function retryTts(text, voice) {
+  const response = await fetch(`${API_URL}/tts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, voice }),
+  });
+  if (!response.ok) {
+    throw new Error(`Máy chủ báo lỗi ${response.status}`);
+  }
+  return response.json();
+}

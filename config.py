@@ -136,3 +136,20 @@ TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "4.0"))  # t
 TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "12"))
 TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "140"))
 TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "1"))  # 1 lần duy nhất
+
+# --- Kiến trúc provider TTS ---
+# "azure" = chỉ Azure AI Speech (+ edge-tts best-effort), "edge" = chỉ edge-tts
+# (development), "auto" = Azure nếu đã cấu hình, sau đó edge-tts.
+TTS_PROVIDER: str = os.getenv("TTS_PROVIDER", "auto")
+
+# Azure AI Speech (provider chính thức) — KHÔNG hardcode/commit key vào Git.
+# Tạo Azure Speech resource rồi điền key + region của resource đó vào .env.
+AZURE_SPEECH_KEY: str = os.getenv("AZURE_SPEECH_KEY", "")
+AZURE_SPEECH_REGION: str = os.getenv("AZURE_SPEECH_REGION", "")
+AZURE_TTS_TIMEOUT_SECONDS: float = float(os.getenv("AZURE_TTS_TIMEOUT_SECONDS", "15.0"))
+
+# Google Translate TTS dự phòng siêu tốc (CHỈ giọng nữ)
+GTTS_TIMEOUT_SECONDS: float = float(os.getenv("GTTS_TIMEOUT_SECONDS", "3.0"))
+
+# YouTube Data API v3 (CHỈ đặt ở backend) — dùng để XÁC MINH video embed được.
+YOUTUBE_API_KEY: str = os.getenv("YOUTUBE_API_KEY", "")

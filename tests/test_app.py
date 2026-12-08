@@ -624,6 +624,7 @@ def test_tts_timeout_is_fast_enough_for_kids() -> None:
 # ==============================================================================
 import base64 as _base64
 
+import tts_providers
 import tts_service
 
 
@@ -634,6 +635,16 @@ def _stub_tts_for_endpoint_tests(monkeypatch: pytest.MonkeyPatch):
         return {"audio_base64": None, "words": []}
 
     monkeypatch.setattr("main.text_to_speech", _fake_tts)
+
+
+@pytest.fixture(autouse=True)
+def _reset_tts_state():
+    """Mỗi test TTS bắt đầu với circuit breaker đóng + cache rỗng."""
+    tts_providers.edge_provider.reset_circuit_breaker()
+    tts_service.reset_tts_cache()
+    yield
+    tts_providers.edge_provider.reset_circuit_breaker()
+    tts_service.reset_tts_cache()
 
 
 def test_clean_text_for_speech_strips_markdown_latex_emoji() -> None:
@@ -692,7 +703,7 @@ def test_clean_text_normalizes_stylized_unicode() -> None:
 
 
 def test_text_to_speech_base64_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    monkeypatch.setattr(tts_providers.edge_tts, "Communicate", _FakeCommunicate)
     result = asyncio.run(tts_service.text_to_speech_base64("Chào bé! **Hôm nay** học toán nhé 🎈"))
     assert result is not None
     assert result.startswith("data:audio/mp3;base64,")
@@ -711,7 +722,7 @@ def test_text_to_speech_base64_success(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_text_to_speech_returns_word_timings(monkeypatch: pytest.MonkeyPatch) -> None:
     """WordBoundary của edge-tts phải được trích thành mốc thời gian từng từ (ms)."""
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    monkeypatch.setattr(tts_providers.edge_tts, "Communicate", _FakeCommunicate)
     result = asyncio.run(tts_service.text_to_speech("Chào bé nhé"))
     assert result["audio_base64"] is not None
     words = result["words"]
@@ -724,7 +735,7 @@ def test_text_to_speech_returns_word_timings(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_text_to_speech_base64_failure_and_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _BrokenCommunicate)
+    monkeypatch.setattr(tts_providers.edge_tts, "Communicate", _BrokenCommunicate)
     # Lỗi mạng -> trả None (không làm hỏng endpoint /chat)
     assert asyncio.run(tts_service.text_to_speech_base64("Xin chào")) is None
     # Văn bản rỗng / toàn emoji -> None
@@ -846,17 +857,19 @@ def test_text_to_speech_google_backup_when_edge_fails(
         google_calls.append(text)
         return "data:audio/mp3;base64,ZmFrZS1nb29nbGU="
 
-    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_google_translate_tts", _fake_google_tts)
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _always_fail_edge)
+    monkeypatch.setattr(tts_providers, "_synthesize_google_translate_tts", _fake_google_tts)
 
     result = asyncio.run(
-        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
+        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-HoaiMyNeural")
     )
-    assert edge_calls == ["vi-VN-NamMinhNeural"]  # đúng 1 lần thử, KHÔNG retry
-    assert google_calls == ["Chào bé nhé"]  # tầng Google Translate TTS chạy ngay
+    assert edge_calls == ["vi-VN-HoaiMyNeural"]  # đúng 1 lần thử, KHÔNG retry
+    assert google_calls == ["Chào bé nhé"]  # tầng Google Translate TTS chạy ngay (chỉ giọng NỮ)
     assert result["audio_base64"] == "data:audio/mp3;base64,ZmFrZS1nb29nbGU="
     assert result["client_fallback"] is False  # Backend trả được audio có tiếng
-    assert result["voice"] == "vi-VN-NamMinhNeural"
+    assert result["voice"] == "vi-VN-HoaiMyNeural"
+    assert result["tts"]["provider"] == "google_translate"
+    assert result["tts"]["actual_voice"] == "google-translate-vi"  # ghi ĐÚNG voice thật
     assert result["words"] == []  # endpoint thô không có word boundary
 
     # text_to_speech_base64 (API tương thích) cũng trả audio của tầng dự phòng
@@ -877,8 +890,8 @@ def test_text_to_speech_client_fallback_only_when_all_layers_fail(
     async def _always_fail_google(text: str):
         return None
 
-    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_google_translate_tts", _always_fail_google)
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _always_fail_edge)
+    monkeypatch.setattr(tts_providers, "_synthesize_google_translate_tts", _always_fail_google)
 
     result = asyncio.run(
         tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
@@ -895,8 +908,8 @@ def test_text_to_speech_single_connection_no_parallel_gather() -> None:
     song song (Microsoft chặn IP khi thấy nhiều kết nối đồng thời từ 1 máy)."""
     import inspect
 
-    src = inspect.getsource(tts_service.text_to_speech)
-    assert "gather" not in src, "TTS chính không được tổng hợp song song!"
+    src = inspect.getsource(tts_providers)
+    assert "asyncio.gather(" not in src, "TTS không được tổng hợp song song!"
     # Module cũng không còn hàm tổng hợp song song / bỏ qua chunk nữa
     assert not hasattr(tts_service, "_synthesize_with_edge_tts")
     assert not hasattr(tts_service, "_synthesize_chunk_safe")
@@ -906,11 +919,262 @@ def test_text_to_speech_success_has_no_client_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """edge-tts thành công -> client_fallback=False + words đầy đủ."""
-    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    monkeypatch.setattr(tts_providers.edge_tts, "Communicate", _FakeCommunicate)
     result = asyncio.run(tts_service.text_to_speech("Chào bé nhé"))
     assert result["client_fallback"] is False
     assert result["audio_base64"] is not None
     assert [w["word"] for w in result["words"]] == ["Chào", "bé"]
+
+
+def test_male_voice_never_falls_back_to_female_google_tts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Anh Bibo hết provider nam thật -> status=male_unavailable, audio=None.
+
+    TUYỆT ĐỐI không gọi Google Translate TTS (giọng nữ) để giả giọng nam,
+    không hạ pitch giọng nữ, không ghi actual_voice=NamMinh cho audio giả.
+    """
+
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
+
+    async def _google_must_not_run_for_male(text: str):
+        raise AssertionError("TUYỆT ĐỐI không được gọi Google TTS cho giọng nam!")
+
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _always_fail_edge)
+    monkeypatch.setattr(
+        tts_providers, "_synthesize_google_translate_tts", _google_must_not_run_for_male
+    )
+
+    result = asyncio.run(
+        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
+    )
+    assert result["audio_base64"] is None
+    assert result["tts"]["status"] == "male_unavailable"
+    assert result["tts"]["actual_voice"] is None  # không giả NamMinh
+    assert result["tts"]["gender"] == "male"
+    assert "edge" in result["tts"]["fallback_reason"]
+
+
+def test_edge_circuit_breaker_opens_after_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """edge-tts lỗi 1 lần -> circuit breaker ngắt 120s: lần sau KHÔNG thử lại
+    (chống retry storm treo hệ thống hàng chục giây)."""
+
+    edge_calls: list[str] = []
+
+    async def _always_fail_edge(text: str, voice: str):
+        edge_calls.append(text)
+        raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
+
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _always_fail_edge)
+
+    asyncio.run(tts_service.text_to_speech("Câu một nhé", voice="vi-VN-HoaiMyNeural"))
+    asyncio.run(tts_service.text_to_speech("Câu hai khác", voice="vi-VN-HoaiMyNeural"))
+    # Circuit breaker mở -> câu thứ hai KHÔNG gọi edge-tts nữa
+    assert edge_calls == ["Câu một nhé"]
+
+
+def test_tts_cache_serves_repeat_without_calling_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cache theo provider+voice+văn bản: nút "Nghe lại" không gọi TTS lại."""
+
+    edge_calls: list[str] = []
+
+    async def _fake_edge(text: str, voice: str):
+        edge_calls.append(text)
+        return b"fake-mp3", [{"word": "Chào", "start_ms": 0.0, "duration_ms": 250.0}]
+
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _fake_edge)
+
+    first = asyncio.run(tts_service.text_to_speech("Chào bé yêu", voice="vi-VN-HoaiMyNeural"))
+    second = asyncio.run(tts_service.text_to_speech("Chào bé yêu", voice="vi-VN-HoaiMyNeural"))
+    assert first["audio_base64"] is not None
+    assert second["audio_base64"] == first["audio_base64"]
+    assert edge_calls == ["Chào bé yêu"]  # provider chỉ chạy đúng 1 lần
+
+
+def test_azure_provider_missing_credentials_reports_clearly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TTS_PROVIDER=azure nhưng thiếu key/region -> trạng thái cấu hình rõ ràng,
+    KHÔNG giả vờ Azure đã hoạt động (và vẫn thử edge-tts best-effort sau đó)."""
+
+    monkeypatch.setattr(tts_providers, "TTS_PROVIDER", "azure")
+    # Azure chưa cấu hình
+    fresh_azure = tts_providers.AzureSpeechProvider("", "")
+    monkeypatch.setattr(tts_providers, "azure_provider", fresh_azure)
+
+    async def _fail_edge(text: str, voice: str):
+        raise RuntimeError("mạng chập chờn")
+
+    monkeypatch.setattr(tts_providers, "_synthesize_edge_chunk", _fail_edge)
+
+    result = asyncio.run(
+        tts_service.text_to_speech("Chào bé", voice="vi-VN-NamMinhNeural")
+    )
+    assert result["tts"]["status"] == "male_unavailable"
+    assert "missing_credentials" in (result["tts"]["fallback_reason"] or "")
+
+
+def test_azure_success_metadata_marks_namminh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Azure thành công -> metadata ghi provider=azure, actual_voice=NamMinh đúng."""
+    from tts_providers import ProviderResult
+
+    async def _fake_azure(text: str, voice: str) -> ProviderResult:
+        return ProviderResult(
+            audio_base64="data:audio/mp3;base64,RkFLRQ==",
+            words=[{"word": "Chào", "start_ms": 0.0, "duration_ms": 250.0}],
+            provider="azure",
+            requested_voice=voice,
+            actual_voice=voice,
+            gender="male",
+            status="success",
+            elapsed_ms=120,
+        )
+
+    class _ConfiguredAzure:
+        name = "azure"
+        configured = True
+        synthesize = staticmethod(_fake_azure)
+
+    monkeypatch.setattr(tts_providers, "azure_provider", _ConfiguredAzure())
+    monkeypatch.setattr(tts_providers, "TTS_PROVIDER", "auto")
+
+    result = asyncio.run(
+        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
+    )
+    assert result["tts"]["provider"] == "azure"
+    assert result["tts"]["actual_voice"] == "vi-VN-NamMinhNeural"
+    assert result["tts"]["status"] == "success"
+    assert result["tts"]["gender"] == "male"
+    assert result["tts"]["elapsed_ms"] == 120
+
+
+# ==============================================================================
+# 10.5. CATALOG BÀI HÁT + STRUCTURED MEDIA (KHÔNG BỊA VIDEO ID)
+# ==============================================================================
+import song_catalog
+
+
+def test_song_media_known_song_returns_search_url_only_without_api_key() -> None:
+    """Chưa có YOUTUBE_API_KEY -> video_id=None (chưa xác minh), chỉ có search_url."""
+    song_catalog._VERIFY_CACHE.clear()
+    media = song_catalog.resolve_song_media("Một con vịt")
+    assert media["type"] == "song"
+    assert media["song_id"] == "mot-con-vit"
+    assert media["title"] == "Một con vịt"
+    assert media["video_id"] is None  # ứng viên chưa xác minh -> không trả ID đoán
+    assert media["watch_url"] is None
+    assert "results?search_query=" in media["search_url"]
+
+
+def test_song_media_detects_song_from_lyrics_keywords() -> None:
+    """Từ khóa lời bài hát nhận diện ĐÚNG song_id (không gán video lung tung)."""
+    song_catalog._VERIFY_CACHE.clear()
+    media = song_catalog.resolve_song_media(
+        None, "Một con vịt xòe ra hai cái cánh, nó kêu rằng quặp quặp"
+    )
+    assert media["song_id"] == "mot-con-vit"
+
+    media2 = song_catalog.resolve_song_media(
+        None, "Chú voi con ở Bản Đôn, chưa có ngà nên còn trẻ con"
+    )
+    assert media2["song_id"] == "chu-voi-con-o-ban-don"
+
+    media3 = song_catalog.resolve_song_media(
+        None, "Ba thương con vì con giống mẹ"
+    )
+    assert media3["song_id"] == "ca-nha-thuong-nhau"
+
+
+def test_song_media_unknown_song_never_substitutes_another() -> None:
+    """Bé yêu cầu bài NGOÀI catalog -> không được phát bài khác thay thế."""
+    media = song_catalog.resolve_song_media("Bài hát siêu lạ hoắc")
+    assert media["song_id"] is None
+    assert media["video_id"] is None
+    assert media["title"] == "Bài hát siêu lạ hoắc"
+    assert "results?search_query=" in media["search_url"]
+
+
+def test_verify_video_embeddable_with_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Có API key: videos.list kiểm tra public + embeddable + không chặn VN."""
+
+    class _FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {
+                "items": [
+                    {
+                        "status": {"privacyStatus": "public", "embeddable": True},
+                        "contentDetails": {},
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(song_catalog, "YOUTUBE_API_KEY", "fake-key")
+    monkeypatch.setattr(song_catalog.httpx, "get", lambda *a, **k: _FakeResponse())
+    song_catalog._VERIFY_CACHE.clear()
+    assert song_catalog.verify_video_embeddable("abc123XYZ_-") is True
+    # Cache: lần 2 không gọi HTTP nữa
+    monkeypatch.setattr(
+        song_catalog.httpx,
+        "get",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("phải dùng cache")),
+    )
+    assert song_catalog.verify_video_embeddable("abc123XYZ_-") is True
+
+
+# ==============================================================================
+# 10.6. /location — CHỐNG SPAM ipapi.co (HTTP 429)
+# ==============================================================================
+
+
+def test_location_localhost_returns_default_without_calling_ipapi() -> None:
+    """TestClient chạy 127.0.0.1 -> trả mặc định ngay, KHÔNG gọi ipapi.co."""
+    with TestClient(app) as client:
+        resp = client.get("/location")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["city"] is None
+        assert data["source"] == "default"
+        assert data["default_city"] == "Hà Nội"
+
+
+def test_location_respects_429_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ipapi trả 429 -> tôn trọng Retry-After, KHÔNG retry liên tục."""
+    import main as main_module
+
+    main_module._location_cache.clear()
+    main_module._ipapi_blocked_until = 0.0
+    calls: list[str] = []
+
+    class _Fake429:
+        status_code = 429
+        headers = {"Retry-After": "600"}
+
+    def _fake_get(url: str, **kwargs):
+        calls.append(url)
+        return _Fake429()
+
+    monkeypatch.setattr(main_module.httpx, "get", _fake_get)
+
+    with TestClient(app) as client:
+        headers = {"X-Forwarded-For": "203.0.113.10"}
+        first = client.get("/location", headers=headers)
+        second = client.get("/location", headers=headers)
+        assert first.status_code == 200 and second.status_code == 200
+        assert first.json()["source"] == "default"
+        # Sau 429 -> đèn đỏ 600s: request thứ hai KHÔNG gọi ipapi nữa
+        assert len(calls) == 1
 
 
 def test_sanitize_vietnamese_text_strips_cjk_and_math() -> None:
