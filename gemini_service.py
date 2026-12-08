@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -72,6 +73,38 @@ GEMINI_FALLBACK_MODELS: list[str] = [
 
 # Mã lỗi đáng để thử model khác (server quá tải / hết hạn mức tạm thời)
 _RETRYABLE_STATUS_CODES = {429, 503}
+
+# Regex khối chữ Hán / chữ Nôm / ký tự tượng hình CJK (bị Gemini đôi khi chèn nhầm
+# vào truyện kể, ví dụ viết "tiều夫" thay vì "tiều phu")
+_CJK_CHARS_RE = re.compile(
+    r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\U00020000-\U0002fa1f]"
+)
+
+# Ký tự cho phép còn lại: chữ Latin, tiếng Việt có dấu, số, dấu câu cơ bản
+_ALLOWED_CHARS_RE = re.compile(r'[^\w\s\.,!\?;:\u2013\u2014\'"()\-a-zA-Zà-ỹÀ-Ỹ0-9]')
+
+# Ký hiệu toán học -> đổi thành chữ tiếng Việt
+_MATH_SYMBOL_MAP = {
+    "×": " nhân ",
+    "÷": " chia ",
+    "²": " bình phương ",
+    "√": " căn bậc hai ",
+    "→": " suy ra ",
+}
+
+
+def sanitize_vietnamese_text(text: str) -> str:
+    """Lọc sạch văn bản trả về cho trẻ em: 100% chữ quốc ngữ tiếng Việt chuẩn.
+
+    - Xóa toàn bộ chữ Hán / chữ Nôm / ký tự CJK (Gemini thỉnh thoảng chèn nhầm).
+    - Đổi ký hiệu toán học (×, ÷, ², √, →) thành chữ.
+    - Xóa emoji và ký tự rác khác, chuẩn hóa khoảng trắng.
+    """
+    cleaned = _CJK_CHARS_RE.sub("", text)
+    for symbol, spoken in _MATH_SYMBOL_MAP.items():
+        cleaned = cleaned.replace(symbol, spoken)
+    cleaned = _ALLOWED_CHARS_RE.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
 
 
 class BiboAssistantService:
@@ -380,6 +413,10 @@ class BiboAssistantService:
                 )
 
             reply_text = self._extract_reply_text(response)
+            if reply_text:
+                # BỘ LỌC CHÍNH TẢ: xóa chữ Hán/CJK (vd "tiều夫" -> "tiều"),
+                # đổi ký hiệu toán thành chữ, gỡ emoji/ký tự rác trước khi trả về
+                reply_text = sanitize_vietnamese_text(reply_text)
             if not reply_text:
                 # Text rỗng nhưng KHÔNG phải safety block (ví dụ: vượt max_output_tokens,
                 # model trả toàn function_call...). KHÔNG nhầm thành chặn an toàn —
@@ -397,7 +434,7 @@ class BiboAssistantService:
                 return ChatResult(
                     reply=(
                         "Bibo chưa nghĩ ra câu trả lời hay cho câu này, "
-                        "bé hỏi lại giúp Bibo một lần nữa nhé! 🐥"
+                        "bé hỏi lại giúp Bibo một lần nữa nhé!"
                     ),
                     session_id=sid,
                     blocked=False,

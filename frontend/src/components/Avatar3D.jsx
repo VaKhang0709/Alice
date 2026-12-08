@@ -120,6 +120,9 @@ function useProceduralMotion(bodyRef, status, options = {}) {
   const pulseStartRef = useRef(null); // Mốc bắt đầu xung squash & stretch của từ hiện tại
   const celebrateStartRef = useRef(null); // Mốc bắt đầu điệu nhảy ăn mừng
   const restPoseRef = useRef(null); // Tư thế xoay GỐC của các khớp xương
+  const headTiltTargetRef = useRef(0); // Góc nghiêng đầu tò mò ngẫu nhiên (idle)
+  const headTiltHoldRef = useRef(0); // Thời điểm giữ góc nghiêng hiện tại
+  const nextTiltAtRef = useRef(2); // Thời điểm chọn góc nghiêng tò mò tiếp theo
 
   useFrame((state, delta) => {
     const t = state.clock.elapsedTime;
@@ -135,11 +138,11 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       restPoseRef.current = rest;
     }
 
-    // ---------- THỞ NHẸ khi đứng yên: sóng sin biên độ SIÊU NHỎ (~1%) ----------
-    // Bibo vẫn "sống" tự nhiên nhưng không hề nhấp nhô vị trí hay lắc lư thân.
-    const breathe = Math.sin(t * 2.0) * 0.008; // nhịp thở siêu nhẹ ~0.8%
+    // ---------- NHỊP THỞ IDLE: Bibo luôn "sống", không bao giờ đứng im như pho tượng ----------
+    // Sóng sin 2.2 chu kỳ/giây: scale.y phồng-xẹp ±1.5%, scale.x/z bù ±0.8% (vô thức).
+    const breathe = Math.sin(t * 2.2) * 0.015;
     let scaleY = 1 + breathe;
-    let scaleXZ = 1 - breathe * 0.5;
+    let scaleXZ = 1 - breathe * (0.008 / 0.015); // tỉ lệ bù 0.008/0.015
 
     // Vị trí con trỏ chuột (chuẩn hóa -1 -> 1) để Bibo nhìn theo người dùng
     const pointerX = state.pointer?.x ?? 0;
@@ -199,13 +202,25 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       return;
     }
 
-    // ---------- KHÔNG NÓI = ĐỨNG YÊN HOÀN TOÀN ----------
-    // Không bập bênh lơ lửng, không lắc lư thừa thãi: position.y giữ đúng baseY,
-    // thân chỉ xoay nhẹ theo con trỏ chuột (Bibo nhìn bé), còn lại đứng vững tự nhiên.
+    // ---------- IDLE: luôn có chuyển động vi mô nhẹ nhàng, không đứng im ----------
+    // Đu dây thân: sóng sin 1.1Hz biên độ 0.02 rad (~1.1°) — như đu đưa thong thả.
+    // Quay mặt nhẹ theo con trỏ chuột (Bibo luôn nhìn bé), position.y giữ đúng baseY.
+    const bodySway = Math.sin(t * 1.1) * 0.02;
     let targetRotX = 0;
     let targetRotY = pointerX * 0.15; // quay mặt nhẹ theo chuột — dấu hiệu sự sống tối thiểu
-    let targetRotZ = 0;
-    let targetY = baseY; // TUYỆT ĐỐI y = baseY: không nhấp nhô theo chu kỳ
+    let targetRotZ = bodySway; // đu dây thân idle nhẹ nhàng
+    let targetY = baseY; // y = baseY: không nhấp nhô theo chu kỳ
+
+    // Nghiêng đầu TÒ MÒ ngẫu nhiên: mỗi 3-5 giây chọn góc 4-6° (0.07-0.10 rad),
+    // giữ ~1.2 giây rồi êm về 0 (khung xương đầu đọc giá trị này ở dưới).
+    if (status === "idle" && t > nextTiltAtRef.current) {
+      const magnitude = 0.07 + Math.random() * 0.03; // 4-6 độ
+      headTiltTargetRef.current = (Math.random() < 0.5 ? -1 : 1) * magnitude;
+      headTiltHoldRef.current = t + 1.2; // giữ nghiêng 1.2s rồi thả về 0
+      nextTiltAtRef.current = t + 3 + Math.random() * 2; // 3-5s sau nghiêng tiếp
+    }
+    const idleTilt =
+      status === "idle" && t < headTiltHoldRef.current ? headTiltTargetRef.current : 0;
 
     // ---------- LISTENING: nghiêng người về phía trước, chăm chú nhìn bé ----------
     if (status === "listening") {
@@ -312,16 +327,20 @@ function useProceduralMotion(bodyRef, status, options = {}) {
         if (status === "storytelling") {
           headTargetZ += 0.14 * Math.min(1, voice * 3); // nghiêng đầu chỉ khi đang kể
         }
+        headTargetZ += idleTilt; // nghiêng đầu tò mò ngẫu nhiên 4-6° khi rảnh
         bones.head.rotation.y = MathUtils.damp(bones.head.rotation.y, headTargetY, 6, delta);
         bones.head.rotation.x = MathUtils.damp(bones.head.rotation.x, headTargetX, 6, delta);
         bones.head.rotation.z = MathUtils.damp(bones.head.rotation.z, headTargetZ, 5, delta);
       }
 
-      // CÁNH: KHÔNG NÓI = ĐỨNG YÊN tuyệt đối. Chỉ vẫy nhẹ khi đang cất tiếng,
-      // biên độ bám theo năng lượng giọng (tối đa WING_FLAP_MAX ~17°).
-      const wingFlap =
-        speakingNow && voice > 0
+      // Cánh: nói -> vỗ theo năng lượng giọng (tối đa WING_FLAP_MAX);
+      // idle -> vỗ siêu nhẹ 5-8° (0.09-0.14 rad) chậm rãi 1.1Hz, không bao giờ im cứng.
+      const wingFlap = speakingNow
+        ? voice > 0
           ? Math.sin(t * 12) * Math.min(WING_FLAP_MAX, voice * 0.35)
+          : 0
+        : status === "idle"
+          ? Math.sin(t * 1.1) * 0.115 // vỗ nhẹ ~6.6°
           : 0;
       if (bones.wingL && rest.wingL) {
         bones.wingL.rotation.z = MathUtils.damp(

@@ -1,21 +1,23 @@
 """
 Dịch vụ chuyển văn bản thành giọng nói (Text-to-Speech) cho trợ lý ảo Bibo.
 
-Chuỗi fallback chuẩn xác 3 lớp:
+Cơ chế FAST-FAILOVER (không bao giờ để bé chờ quá 2 giây):
 
 1. **edge-tts** (giọng Microsoft Edge Neural, miễn phí, chất lượng cao):
    - Chị Bibo = vi-VN-HoaiMyNeural (nữ) | Anh Bibo = vi-VN-NamMinhNeural (nam THẬT).
-   - Timeout 20 giây + retry 2 lần; `connect_timeout`/`receive_timeout` ép kiểu int
-     (edge-tts 7.x ném TypeError nếu truyền float như 4.0).
+   - MỘT kết nối WebSocket duy nhất cho TOÀN BỘ văn bản — TUYỆT ĐỐI không tách
+     thành nhiều chunk tổng hợp song song (gọi song song nhiều kết nối từ 1 IP
+     bị Microsoft chặn ngay -> toàn bộ timeout 1006, treo hệ thống 12-24 giây).
+   - Timeout TỔNG 2.0 giây (connect_timeout/receive_timeout ép kiểu int —
+     edge-tts 7.x ném TypeError nếu truyền float như 4.0); max_retries=0.
    - Kết nối ép IPv4 (TCPConnector family=AF_INET) — tránh treo DNS IPv6 trên Windows.
-   - Câu dài (truyện cổ tích) được TÁCH thành từng câu nhỏ tổng hợp SONG SONG
-     (asyncio.gather) rồi ghép bytes MP3 lại — hết cảnh chờ 9s rồi timeout.
-   - Đồng thời trích xuất WORD BOUNDARY TIMESTAMPS qua edge_tts.SubMaker():
+   - Trích xuất WORD BOUNDARY TIMESTAMPS qua edge_tts.SubMaker():
      words = [{"word": "Chào", "start_ms": 120, "duration_ms": 250}, ...]
      để Frontend đồng bộ nhịp nhún của Bibo chính xác tới TỪNG TỪ.
-2. **gTTS** (Google Translate, lang='vi'): khi edge-tts nghẽn mạng — chậm nhưng ổn định,
-   ghi MP3 thẳng vào io.BytesIO -> Base64 (không cần ffmpeg/pydub).
-3. **Trả về text (None audio)**: Frontend kích hoạt Web Speech API của trình duyệt.
+2. **Quá hạn / lỗi -> client_fallback=True**: Backend trả về JSON ngay lập tức,
+   Frontend tự đọc bằng Web Speech API (giọng Microsoft NamMinh/HoaiMy native
+   trên Windows, độ trễ bằng 0). TUYỆT ĐỐI không retry vòng lặp, không chuỗi
+   fallback chậm ở Backend (retry x chunk x gTTS từng làm treo hệ thống 24 giây).
 
 Mọi lỗi đều log bằng repr(e) (KHÔNG str(e) — vì TimeoutError() in ra chuỗi rỗng)
 và được "nuốt" an toàn (trả None) để endpoint /chat không bao giờ sập.
@@ -65,10 +67,17 @@ class WordTiming(TypedDict):
 
 
 class TtsResult(TypedDict):
-    """Kết quả tổng hợp giọng nói: audio + danh sách mốc thời gian từng từ."""
+    """Kết quả tổng hợp giọng nói: audio + danh sách mốc thời gian từng từ.
+
+    client_fallback=True nghĩa là Backend không tạo được audio kịp thời (<2s) ->
+    Frontend phải tự đọc bằng Web Speech API NGAY LẬP TỨC (giọng NamMinh native
+    của Windows, độ trễ bằng 0).
+    """
 
     audio_base64: Optional[str]
     words: list[WordTiming]
+    client_fallback: bool
+    voice: str
 
 
 # Các ký tự định dạng Markdown thường gặp trong câu trả lời của Gemini
@@ -231,9 +240,9 @@ async def _synthesize_edge_chunk(
             pitch=TTS_PITCH,
             volume="+0%",
             connector=connector,
-            connect_timeout=int(20),   # BẮT BUỘC int: kết nối WebSocket tối đa 20s
-            receive_timeout=int(20),   # BẮT BUỘC int: chờ dữ liệu audio tối đa 20s/câu
-            max_retries=2,             # retry nội bộ 2 lần khi WebSocket sụp
+            connect_timeout=int(2),    # BẮT BUỘC int: kết nối WebSocket tối đa 2 giây
+            receive_timeout=int(2),    # BẮT BUỘC int: chờ dữ liệu audio tối đa 2 giây
+            max_retries=0,             # TUYỆT ĐỐI không retry nội bộ — lỗi là trả về ngay
         )
         submaker = edge_tts.SubMaker()  # thu thập WordBoundary -> mốc thời gian từng từ
         audio_bytes = bytearray()
@@ -259,89 +268,6 @@ async def _synthesize_edge_chunk(
         return bytes(audio_bytes), words
     finally:
         await connector.close()
-
-
-async def _synthesize_chunk_safe(
-    sentence: str, voice: str, index: int
-) -> tuple[bytes, list[WordTiming], bool]:
-    """FAST-FAILOVER cho 1 chunk: timeout tối đa 3.5s.
-
-    Nếu chunk bị ConnectionClosedBeforeAudio (close code 1006) hoặc quá hạn,
-    BỎ QUA chunk đó ngay lập tức (trả failed=True) để các chunk khác vẫn phát —
-    tuyệt đối không để 1 WebSocket hỏng treo cả request tới 26 giây.
-    """
-    try:
-        audio, words = await asyncio.wait_for(
-            _synthesize_edge_chunk(sentence, voice),
-            timeout=TTS_TIMEOUT_SECONDS,  # 3.5s mỗi chunk
-        )
-        return audio, words, False
-    except Exception as exc:
-        logger.warning("Chunk %d lỗi, bỏ qua và tiếp tục: %r", index, exc)
-        print(f"DEBUG ERROR edge-tts chunk {index}: {exc!r}")
-        return b"", [], True
-
-
-async def _synthesize_with_edge_tts(
-    speech_text: str, voice: str
-) -> tuple[str, list[WordTiming]]:
-    """Tổng hợp toàn bộ văn bản bằng edge-tts (tách câu SONG SONG, mỗi câu 1 WebSocket).
-
-    - Lỗi 1006 xảy ra khi nhồi văn bản quá dài vào 1 WebSocket đơn lẻ -> mỗi câu
-      (≤140 ký tự) dùng 1 kết nối riêng, tổng hợp song song -> độ trễ ~1-2s.
-    - Chunk nào hỏng thì bỏ qua, ghép các chunk còn lại (pure binary concatenation
-      bằng bytes join — MP3 frame-based nên ghép vẫn phát mượt, không cần pydub).
-    - Mốc từ (word timings) cộng dồn theo thời lượng audio các chunk THÀNH CÔNG
-      trước đó (MP3 CBR 48kbps -> 6 bytes/ms).
-
-    Trả về (data URL MP3 Base64, danh sách WordTiming). Raise nếu TẤT CẢ chunk hỏng.
-    """
-    chunks = split_into_sentences(speech_text)
-    logger.info("edge-tts: tách %d câu, tổng hợp song song (giọng %s)", len(chunks), voice)
-
-    results = await asyncio.wait_for(
-        asyncio.gather(
-            *(
-                _synthesize_chunk_safe(chunk, voice, index)
-                for index, chunk in enumerate(chunks)
-            )
-        ),
-        timeout=TTS_LONG_TIMEOUT_SECONDS,
-    )
-
-    # Ghép các chunk THÀNH CÔNG theo đúng thứ tự câu (pure binary concat)
-    audio_bytes = bytearray()
-    words: list[WordTiming] = []
-    cumulative_ms = 0.0
-    failed_count = 0
-    for chunk_audio, chunk_words, failed in results:
-        if failed or not chunk_audio:
-            failed_count += 1
-            continue
-        audio_bytes.extend(chunk_audio)
-        for word in chunk_words:
-            words.append(
-                WordTiming(
-                    word=word["word"],
-                    start_ms=round(word["start_ms"] + cumulative_ms, 1),
-                    duration_ms=word["duration_ms"],
-                )
-            )
-        cumulative_ms += len(chunk_audio) / _MP3_BYTES_PER_MS
-
-    if failed_count == len(chunks) or not audio_bytes:
-        raise RuntimeError(
-            f"edge-tts: tất cả {len(chunks)} chunk đều lỗi (1006/timeout) — chuyển lớp dự phòng"
-        )
-    if failed_count:
-        logger.warning(
-            "edge-tts: %d/%d chunk lỗi đã bị bỏ qua, phát phần audio còn lại.",
-            failed_count,
-            len(chunks),
-        )
-
-    encoded = base64.b64encode(bytes(audio_bytes)).decode("ascii")
-    return f"data:audio/mp3;base64,{encoded}", words
 
 
 async def _synthesize_gtts_to_data_url(speech_text: str) -> Optional[str]:
@@ -377,51 +303,54 @@ async def _synthesize_gtts_to_data_url(speech_text: str) -> Optional[str]:
 async def text_to_speech(text: str, voice: Optional[str] = None) -> TtsResult:
     """Chuyển câu trả lời của Bibo thành audio Base64 + mốc thời gian từng từ.
 
-    Chuỗi fallback 3 lớp:
-      Lớp 1: edge-tts (timeout 20s, retry 2 lần) — giọng nam/nữ thật + word timings.
-      Lớp 2: gTTS lang='vi' — khi edge-tts nghẽn mạng (không có word timings).
-      Lớp 3: trả về audio None — Frontend kích hoạt Web Speech API.
+    CƠ CHẾ FAST-FAILOVER (không bao giờ để bé chờ quá 2 giây):
+      - Gọi edge-tts bằng MỘT kết nối WebSocket duy nhất với toàn bộ văn bản
+        (gọi song song nhiều chunk sẽ bị Microsoft chặn IP ngay lập tức — lỗi 1006).
+      - Timeout tổng 2.0 giây: quá hạn -> DỪNG LẠI NGAY, trả về
+        client_fallback=True để Frontend tự đọc bằng Web Speech API
+        (giọng Microsoft NamMinh/HoaiMy native trên Windows, độ trễ bằng 0).
+      - TUYỆT ĐỐI KHÔNG retry vòng lặp, KHÔNG chuỗi fallback chậm ở Backend
+        (retry 2 lần x N chunk x gTTS từng làm treo hệ thống 24 giây).
 
     Returns:
-        TtsResult {"audio_base64": data URL hoặc None, "words": [WordTiming, ...]}
+        TtsResult {"audio_base64": data URL hoặc None, "words": [...],
+                   "client_fallback": bool, "voice": giọng đã chọn}
     """
-    empty: TtsResult = {"audio_base64": None, "words": []}
-
     speech_text = clean_text_for_speech(text)
-    if not speech_text:
-        return empty
-
     chosen_voice = (voice or TTS_VOICE).strip() or TTS_VOICE
+
+    def _client_fallback() -> TtsResult:
+        return {
+            "audio_base64": None,
+            "words": [],
+            "client_fallback": True,
+            "voice": chosen_voice,
+        }
+
+    if not speech_text:
+        return _client_fallback()
+
     print(f"🎤 Đang tạo giọng: {chosen_voice}")
 
-    # --- Lớp 1: edge-tts (giọng Microsoft thật, timeout 20s, retry 2 lần) ---
-    for attempt in range(1, TTS_MAX_ATTEMPTS + 1):
-        try:
-            data_url, words = await _synthesize_with_edge_tts(speech_text, chosen_voice)
-            return {"audio_base64": data_url, "words": words}
-        except Exception as exc:
-            # repr(e) để không bao giờ log chuỗi rỗng như str(TimeoutError())
-            logger.warning(
-                "edge-tts giọng %s thất bại (lần %d/%d): %r",
-                chosen_voice,
-                attempt,
-                TTS_MAX_ATTEMPTS,
-                exc,
-            )
-            print(f"DEBUG ERROR edge-tts (lần {attempt}/{TTS_MAX_ATTEMPTS}): {exc!r}")
-
-    # --- Lớp 2: gTTS dự phòng (không có word boundary -> Frontend tự đồng bộ
-    #     bằng AnalyserNode năng lượng âm thanh thời gian thực) ---
-    print(f"🔄 edge-tts lỗi, chuyển gTTS dự phòng (voice={chosen_voice})...")
-    gtts_result = await _synthesize_gtts_to_data_url(speech_text)
-    if gtts_result:
-        return {"audio_base64": gtts_result, "words": []}
-
-    # --- Lớp 3: trả về text, Frontend dùng Web Speech API ---
-    logger.error(
-        "TTS giọng %s thất bại trên mọi lớp — trả về chỉ văn bản.", chosen_voice
-    )
-    return empty
+    try:
+        # MỘT kết nối duy nhất cho toàn bộ văn bản — word timings chuẩn xác tuyệt đối
+        # vì offset của mọi từ nằm trên cùng một timeline audio.
+        audio_bytes, words = await asyncio.wait_for(
+            _synthesize_edge_chunk(speech_text, chosen_voice),
+            timeout=TTS_TIMEOUT_SECONDS,  # 2.0 giây tối đa
+        )
+        encoded = base64.b64encode(audio_bytes).decode("ascii")
+        return {
+            "audio_base64": f"data:audio/mp3;base64,{encoded}",
+            "words": words,
+            "client_fallback": False,
+            "voice": chosen_voice,
+        }
+    except Exception as exc:
+        # repr(e) để không bao giờ log chuỗi rỗng như str(TimeoutError())
+        logger.warning("edge-tts giọng %s quá hạn/lỗi: %r", chosen_voice, exc)
+        print(f"DEBUG ERROR edge-tts: {exc!r} -> Frontend tự đọc (client_fallback)")
+        return _client_fallback()
 
 
 async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:

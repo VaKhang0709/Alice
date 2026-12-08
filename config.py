@@ -49,6 +49,9 @@ SYSTEM_INSTRUCTION: str = (
     "Toàn bộ câu trả lời, lời kể chuyện và câu đố phải đúng 100% ngữ pháp, từ vựng "
     "và dấu câu tiếng Việt chuẩn cho học sinh tiểu học — tuyệt đối không dùng teencode "
     "(ko, k, dc, j...) hay viết sai dấu chính tả. "
+    "TUYỆT ĐỐI CẤM dùng chữ Hán, chữ Nôm hay ký tự tượng hình Trung Quốc/Nhật "
+    "trong mọi câu chữ (ví dụ SAI: 'tiều夫' — ĐÚNG: 'tiều phu'), kể cả khi kể "
+    "truyện; luôn viết 100% bằng chữ quốc ngữ chuẩn. "
     "Khi kể chuyện hoặc hát, hãy viết lời thoại THẬT DIỄN CẢM: dùng từ tượng thanh "
     "(véo von, rì rào, lách cách), từ tượng hình sinh động, câu dài ngắn nhấp nhô có nhịp "
     "điệu để giọng đọc lôi cuốn, tuyệt đối không đều đều nhàm chán."
@@ -124,11 +127,12 @@ TTS_PITCH: str = os.getenv("TTS_PITCH", "+0Hz").strip()     # Cao độ gốc c�
 # Mỗi lần gọi edge-tts tối đa 6 giây; mạng Việt Nam hay chập chờn nên cho phép
 # THỬ LẠI tối đa 2 lần (cùng giọng bé đã chọn) trước khi bỏ qua audio và trả text.
 # Nếu vẫn lỗi: Frontend tự dùng Web Speech API đọc thay — Bibo không bao giờ bị "câm".
-# Mỗi CHUNK edge-tts tối đa 3.5 giây — fast-failover: chunk hỏng bị bỏ qua ngay,
-# không bao giờ để 1 WebSocket lỗi (code 1006) treo cả request tới 26 giây.
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "3.5"))
-# Trần an toàn toàn cục cho truyện dài (song song nên thực tế ~2-4s).
+# FAST-FAILOVER 2.0s: gọi edge-tts MỘT kết nối duy nhất (song song nhiều chunk
+# sẽ bị Microsoft chặn IP ngay lập tức!). Quá 2 giây không có audio -> dừng lại
+# NGAY và báo Frontend tự đọc bằng Web Speech API (độ trễ bằng 0, không bao giờ
+# để bé chờ 12-24 giây). KHÔNG retry, KHÔNG gọi chuỗi fallback chậm ở Backend.
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "2.0"))
+# Giữ lại cho tương thích ngược (không còn dùng trong luồng chính).
 TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "12"))
-# Mỗi đoạn tách tối đa ~140 ký tự — câu ngắn edge-tts tổng hợp rất nhanh.
 TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "140"))
-TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "2"))
+TTS_MAX_ATTEMPTS: int = int(os.getenv("TTS_MAX_ATTEMPTS", "1"))  # 1 lần duy nhất

@@ -613,8 +613,9 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """Mỗi chunk edge-tts tối đa 3.5 giây — fast-failover, không treo request 26s."""
-    assert TTS_TIMEOUT_SECONDS <= 3.5
+    """edge-tts tổng cộng tối đa 2.0 giây — fast-failover, Frontend nhận quyền
+    đọc ngay lập tức bằng Web Speech API (không treo request 12-24s như trước)."""
+    assert TTS_TIMEOUT_SECONDS <= 2.0
 
 
 # ==============================================================================
@@ -735,7 +736,12 @@ def test_chat_endpoint_returns_audio_base64(monkeypatch: pytest.MonkeyPatch) -> 
     fake_audio_url = "data:audio/mp3;base64,RkFLRU1QMw=="
 
     async def _fake_tts(text: str, voice: Optional[str] = None) -> dict:
-        return {"audio_base64": fake_audio_url, "words": []}
+        return {
+            "audio_base64": fake_audio_url,
+            "words": [],
+            "client_fallback": False,
+            "voice": voice or "vi-VN-HoaiMyNeural",
+        }
 
     monkeypatch.setattr("main.text_to_speech", _fake_tts)
 
@@ -823,102 +829,72 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_falls_back_to_gtts_when_edge_fails(
+def test_text_to_speech_fast_failover_when_edge_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Chuỗi fallback: edge-tts lỗi 2 lần -> gTTS (lớp 2) trả audio Base64."""
+    """edge-tts lỗi/quá hạn -> trả client_fallback=True NGAY, không retry, không gTTS."""
 
     edge_calls: list[str] = []
-    gtts_called: list[bool] = []
 
     async def _always_fail_edge(text: str, voice: str):
         edge_calls.append(voice)
-        raise RuntimeError("mạng chập chờn")
-
-    async def _fake_gtts(text: str) -> str:
-        gtts_called.append(True)
-        return "data:audio/mp3;base64,ZmFrZS1ndHRz"
-
-    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _fake_gtts)
-
-    result = asyncio.run(tts_service.text_to_speech_base64("Chào bé nhé"))
-    # edge-tts thử đúng TTS_MAX_ATTEMPTS lần với ĐÚNG giọng đã chọn
-    assert edge_calls == ["vi-VN-HoaiMyNeural"] * tts_service.TTS_MAX_ATTEMPTS
-    assert gtts_called == [True]
-    assert result == "data:audio/mp3;base64,ZmFrZS1ndHRz"
-
-
-def test_text_to_speech_all_layers_fail_returns_none(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Cả edge-tts lẫn gTTS đều lỗi -> trả None, Frontend dùng Web Speech API."""
-
-    async def _always_fail_edge(text: str, voice: str):
-        raise RuntimeError("mạng chập chờn")
-
-    async def _always_fail_gtts(text: str):
-        return None
-
-    monkeypatch.setattr(tts_service, "_synthesize_with_edge_tts", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _always_fail_gtts)
-
-    result = asyncio.run(
-        tts_service.text_to_speech_base64("Chào bé", voice="vi-VN-NamMinhNeural")
-    )
-    assert result is None
-
-
-def test_edge_chunk_failure_is_skipped_fast_failover(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Chunk bị ConnectionClosedBeforeAudio (1006) -> bỏ qua ngay, không treo request."""
-
-    async def _fake_chunk(sentence: str, voice: str):
-        if "hỏng" in sentence:
-            raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
-        return f"audio-{sentence}".encode(), [
-            {"word": sentence, "start_ms": 0.0, "duration_ms": 100.0}
-        ]
-
-    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _fake_chunk)
-    # Câu đủ dài để mỗi câu thành 1 chunk riêng (> TTS_CHUNK_MAX_CHARS/2 mỗi câu);
-    # chèn 1 câu "hỏng" giữa chừng
-    long_story = (
-        "Câu một bình thường với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé các bé yêu ơi. "
-        "Câu hỏng này sập WebSocket với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé bé. "
-        "Câu ba vẫn sống với thật nhiều chữ cho đủ dài để tách chunk riêng biệt nhé các bé yêu ơi."
-    )
-    data_url, words = asyncio.run(
-        tts_service._synthesize_with_edge_tts(long_story, "vi-VN-NamMinhNeural")
-    )
-    assert data_url.startswith("data:audio/mp3;base64,")
-    decoded = _base64.b64decode(data_url.split(",", 1)[1])
-    # Chunk hỏng bị bỏ qua, 2 chunk còn lại ghép thành audio hoàn chỉnh
-    assert "hỏng".encode() not in decoded
-    assert "Câu một bình thường".encode() in decoded
-    assert "Câu ba vẫn sống".encode() in decoded
-    # Word timings cộng dồn theo các chunk thành công
-    assert len(words) == 2
-    assert words[1]["start_ms"] > words[0]["start_ms"]
-
-
-def test_edge_all_chunks_fail_raises_for_gtts_fallback(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """TẤT CẢ chunk hỏng -> raise để chuỗi fallback chuyển sang gTTS."""
-
-    async def _always_fail(sentence: str, voice: str):
         raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
 
-    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail)
-    try:
-        asyncio.run(
-            tts_service._synthesize_with_edge_tts("Câu một. Câu hai.", "vi-VN-HoaiMyNeural")
-        )
-        raise AssertionError("Phải raise RuntimeError khi mọi chunk đều hỏng")
-    except RuntimeError as exc:
-        assert "chunk đều lỗi" in str(exc)
+    async def _gtts_must_not_run(text: str):
+        raise AssertionError("TUYỆT ĐỐI không được gọi gTTS chậm 8s nữa!")
+
+    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _gtts_must_not_run)
+
+    result = asyncio.run(
+        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
+    )
+    assert edge_calls == ["vi-VN-NamMinhNeural"]  # đúng 1 lần thử, KHÔNG retry
+    assert result["audio_base64"] is None
+    assert result["client_fallback"] is True  # Frontend tự đọc bằng Web Speech API
+    assert result["voice"] == "vi-VN-NamMinhNeural"
+    assert result["words"] == []
+
+    # text_to_speech_base64 (API tương thích) phải trả None
+    assert asyncio.run(tts_service.text_to_speech_base64("Chào bé")) is None
+
+
+def test_text_to_speech_single_connection_no_parallel_gather() -> None:
+    """Toàn bộ văn bản đi qua MỘT kết nối edge-tts — tuyệt đối không asyncio.gather
+    song song (Microsoft chặn IP khi thấy nhiều kết nối đồng thời từ 1 máy)."""
+    import inspect
+
+    src = inspect.getsource(tts_service.text_to_speech)
+    assert "gather" not in src, "TTS chính không được tổng hợp song song!"
+    # Module cũng không còn hàm tổng hợp song song / bỏ qua chunk nữa
+    assert not hasattr(tts_service, "_synthesize_with_edge_tts")
+    assert not hasattr(tts_service, "_synthesize_chunk_safe")
+
+
+def test_text_to_speech_success_has_no_client_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """edge-tts thành công -> client_fallback=False + words đầy đủ."""
+    monkeypatch.setattr(tts_service.edge_tts, "Communicate", _FakeCommunicate)
+    result = asyncio.run(tts_service.text_to_speech("Chào bé nhé"))
+    assert result["client_fallback"] is False
+    assert result["audio_base64"] is not None
+    assert [w["word"] for w in result["words"]] == ["Chào", "bé"]
+
+
+def test_sanitize_vietnamese_text_strips_cjk_and_math() -> None:
+    """Bộ lọc chính tả: xóa chữ Hán/Nôm/CJK, đổi ký hiệu toán thành chữ."""
+    from gemini_service import sanitize_vietnamese_text
+
+    assert sanitize_vietnamese_text("Người tiều夫 phu") == "Người tiều phu"
+    assert "5 nhân 2" in sanitize_vietnamese_text("5 × 2")
+    assert "16 căn bậc hai" in sanitize_vietnamese_text("16 √")
+    assert "a suy ra b" in sanitize_vietnamese_text("a → b")
+    # Emoji + khoảng trắng thừa bị dọn sạch
+    assert sanitize_vietnamese_text("Chào bé! 🎉  🎈") == "Chào bé!"
+    # Không còn ký tự CJK nào sót lại trong dải Hán/Nôm
+    out = sanitize_vietnamese_text("漢字𠮨 vẫn đọc được")
+    assert "漢" not in out and "𠮨" not in out and "vẫn đọc được" in out
 
 
 def test_split_into_sentences_chunks_long_story() -> None:

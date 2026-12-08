@@ -437,6 +437,11 @@ def _weather_advice(temperature: float, weather_code: int) -> str:
     return "Bé nhớ ăn uống đầy đủ và chơi đùa an toàn nhé!"
 
 
+# Cache tọa độ geocode để không phải gọi API lặp lại cho cùng một địa danh
+# (giảm độ trễ phản hồi xuống 1-2 giây như bé mong đợi)
+_GEOCODE_CACHE: dict[str, tuple[float, float, str]] = {}
+
+
 def get_current_weather(location: str = "Hà Nội") -> str:
     """Lấy thời tiết hiện tại (nhiệt độ, nắng/mưa/nhiều mây) tại một địa danh.
 
@@ -472,11 +477,15 @@ def get_current_weather(location: str = "Hà Nội") -> str:
     try:
         with httpx.Client(
             headers=_WIKIPEDIA_HEADERS,
-            timeout=WEATHER_TIMEOUT_SECONDS,
+            timeout=2.5,  # tối đa 2.5 giây mỗi request — không để bé chờ lâu
             follow_redirects=True,
         ) as client:
-            # Nếu địa danh không có trong danh sách sẵn -> hỏi geocoding của Open-Meteo
+            # Nếu địa danh không có trong danh sách sẵn -> tra cache, rồi mới hỏi
+            # geocoding của Open-Meteo
             if latitude is None:
+                cached = _GEOCODE_CACHE.get(lookup_key)
+                if cached is not None:
+                    latitude, longitude, display_name = cached
                 geo_resp = client.get(
                     _OPEN_METEO_GEOCODING_URL,
                     params={"name": raw_location, "count": 1, "language": "vi", "format": "json"},
@@ -495,6 +504,7 @@ def get_current_weather(location: str = "Hà Nội") -> str:
                 latitude = float(first["latitude"])
                 longitude = float(first["longitude"])
                 display_name = first.get("name", raw_location)
+                _GEOCODE_CACHE[lookup_key] = (latitude, longitude, display_name)
 
             # Gọi API dự báo thời tiết Open-Meteo (miễn phí, không cần API key)
             weather_resp = client.get(

@@ -235,6 +235,17 @@ class ChatResponse(BaseModel):
             "đúng lúc từng từ phát ra."
         ),
     )
+    client_fallback: bool = Field(
+        default=False,
+        description=(
+            "True nếu Backend không tạo được audio trong 2 giây -> Frontend phải "
+            "tự đọc bằng Web Speech API ngay lập tức (độ trễ bằng 0)."
+        ),
+    )
+    voice: str = Field(
+        default="",
+        description="Mã giọng TTS đã dùng cho request này (để Frontend fallback đúng giọng).",
+    )
 
 
 class HealthResponse(BaseModel):
@@ -306,6 +317,7 @@ async def chat_with_bibo(
     tts_result = await text_to_speech(result.reply, voice=tts_voice)
     audio_base64 = tts_result["audio_base64"]
     tts_words = tts_result["words"]
+    client_fallback = tts_result.get("client_fallback", audio_base64 is None)
     tts_seconds = time.perf_counter() - tts_start
 
     total_seconds = time.perf_counter() - request_start
@@ -333,6 +345,8 @@ async def chat_with_bibo(
         song_query=content_mode["song_query"],
         bgm_mood=content_mode["bgm_mood"],
         tts_words=tts_words,
+        client_fallback=client_fallback,
+        voice=tts_voice,
     )
 
 

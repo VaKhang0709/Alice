@@ -170,9 +170,9 @@ function pickBrowserVoice(voiceId) {
       // ("Microsoft NamMinh Online (Natural) - Vietnamese (Vietnam)") hoặc bất kỳ
       // voice tiếng Việt nào có dấu hiệu giọng nam
       return (
-        viVoices.find((v) => /namminh/i.test(v.name)) ||
-        viVoices.find((v) => /nam|minh/i.test(v.name)) ||
-        viVoices.find((v) => /\bmale\b/i.test(v.name) && !/female/i.test(v.name)) ||
+        viVoices.find((v) => /namminh/i.test(v.name)) || // "Microsoft NamMinh Online (Natural)"
+        viVoices.find((v) => /nam/i.test(v.name)) ||
+        viVoices.find((v) => /male|an\b/i.test(v.name) && !/female/i.test(v.name)) ||
         viVoices[0]
       );
     }
