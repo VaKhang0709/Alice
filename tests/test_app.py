@@ -613,9 +613,10 @@ def test_thinking_level_off_omits_thinking_config(monkeypatch: pytest.MonkeyPatc
 
 
 def test_tts_timeout_is_fast_enough_for_kids() -> None:
-    """edge-tts tổng cộng tối đa 2.0 giây — fast-failover, Frontend nhận quyền
-    đọc ngay lập tức bằng Web Speech API (không treo request 12-24s như trước)."""
-    assert TTS_TIMEOUT_SECONDS <= 2.0
+    """edge-tts tổng cộng tối đa 4 giây (1 kết nối duy nhất, không song song) —
+    quá hạn thì chuyển ngay sang Google Translate TTS siêu tốc (~150ms), Backend
+    luôn trả về audio có tiếng trong mọi điều kiện mạng (Zero-Failure)."""
+    assert TTS_TIMEOUT_SECONDS <= 4.0
 
 
 # ==============================================================================
@@ -829,33 +830,63 @@ def test_chat_endpoint_passes_selected_voice_to_tts(
         app.dependency_overrides.clear()
 
 
-def test_text_to_speech_fast_failover_when_edge_fails(
+def test_text_to_speech_google_backup_when_edge_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """edge-tts lỗi/quá hạn -> trả client_fallback=True NGAY, không retry, không gTTS."""
+    """edge-tts lỗi/quá hạn -> Google Translate TTS siêu tốc trả audio NGAY (Zero-Failure)."""
 
     edge_calls: list[str] = []
+    google_calls: list[str] = []
 
     async def _always_fail_edge(text: str, voice: str):
         edge_calls.append(voice)
         raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
 
-    async def _gtts_must_not_run(text: str):
-        raise AssertionError("TUYỆT ĐỐI không được gọi gTTS chậm 8s nữa!")
+    async def _fake_google_tts(text: str):
+        google_calls.append(text)
+        return "data:audio/mp3;base64,ZmFrZS1nb29nbGU="
 
     monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail_edge)
-    monkeypatch.setattr(tts_service, "_synthesize_gtts_to_data_url", _gtts_must_not_run)
+    monkeypatch.setattr(tts_service, "_synthesize_google_translate_tts", _fake_google_tts)
 
     result = asyncio.run(
         tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
     )
     assert edge_calls == ["vi-VN-NamMinhNeural"]  # đúng 1 lần thử, KHÔNG retry
+    assert google_calls == ["Chào bé nhé"]  # tầng Google Translate TTS chạy ngay
+    assert result["audio_base64"] == "data:audio/mp3;base64,ZmFrZS1nb29nbGU="
+    assert result["client_fallback"] is False  # Backend trả được audio có tiếng
+    assert result["voice"] == "vi-VN-NamMinhNeural"
+    assert result["words"] == []  # endpoint thô không có word boundary
+
+    # text_to_speech_base64 (API tương thích) cũng trả audio của tầng dự phòng
+    assert (
+        asyncio.run(tts_service.text_to_speech_base64("Chào bé"))
+        == "data:audio/mp3;base64,ZmFrZS1nb29nbGU="
+    )
+
+
+def test_text_to_speech_client_fallback_only_when_all_layers_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cả edge-tts lẫn Google Translate TTS đều sập (cực hiếm) -> client_fallback=True."""
+
+    async def _always_fail_edge(text: str, voice: str):
+        raise RuntimeError("ConnectionClosedBeforeAudio (close code 1006)")
+
+    async def _always_fail_google(text: str):
+        return None
+
+    monkeypatch.setattr(tts_service, "_synthesize_edge_chunk", _always_fail_edge)
+    monkeypatch.setattr(tts_service, "_synthesize_google_translate_tts", _always_fail_google)
+
+    result = asyncio.run(
+        tts_service.text_to_speech("Chào bé nhé", voice="vi-VN-NamMinhNeural")
+    )
     assert result["audio_base64"] is None
     assert result["client_fallback"] is True  # Frontend tự đọc bằng Web Speech API
     assert result["voice"] == "vi-VN-NamMinhNeural"
     assert result["words"] == []
-
-    # text_to_speech_base64 (API tương thích) phải trả None
     assert asyncio.run(tts_service.text_to_speech_base64("Chào bé")) is None
 
 
@@ -925,7 +956,15 @@ def test_detect_content_mode_song_and_story() -> None:
 
     story = main_module.detect_content_mode("Bibo kể chuyện Tấm Cám nhé")
     assert story["mode"] == "story"
-    assert story["bgm_mood"] in ("gentle", "playful")
+    assert story["bgm_mood"] == "gentle"  # cổ tích êm dịu -> hộp nhạc nhẹ nhàng
+
+    adventure = main_module.detect_content_mode("Bibo kể chuyện phiêu lưu Thạch Sanh đi")
+    assert adventure["mode"] == "story"
+    assert adventure["bgm_mood"] == "adventure"  # phiêu lưu/thần thoại -> mạo hiểm vui tươi
+
+    fable = main_module.detect_content_mode("Bibo kể chuyện ngụ ngôn Rùa và Thỏ nhé")
+    assert fable["mode"] == "story"
+    assert fable["bgm_mood"] == "playful"  # ngụ ngôn/động vật -> marimba dí dỏm
 
     normal = main_module.detect_content_mode("25 nhân 4 bằng mấy?")
     assert normal == {"mode": None, "song_query": None, "bgm_mood": None}

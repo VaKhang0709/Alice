@@ -141,9 +141,13 @@ class ChatRequest(BaseModel):
 _STORY_KEYWORDS = ("kể chuyện", "truyện cổ tích", "truyện ngụ ngôn", "câu chuyện", "kể cho bé")
 # Từ khóa kích hoạt chế độ HÁT / PHÁT NHẠC
 _SONG_KEYWORDS = ("hát bài", "mở bài", "hát cho bé", "hát đi", "mở nhạc", "hát một bài")
-# Truyện êm dịu -> nhạc nền dịu (hộp âm nhạc); truyện phiêu lưu -> nhạc vui nhộn
-_GENTLE_STORY_HINTS = ("cổ tích", "ru", "êm", "ngủ", "tấm cám", "cây khế", "bạch tuyết", "quàng khăn đỏ")
-_PLAYFUL_HINTS = ("phiêu lưu", "vui nhộn", "thánh gióng", "alibaba", "thạch sanh", "rùa và thỏ")
+# Nhạc nền đa dạng theo thể loại truyện (3 mood):
+#   - gentle (hộp nhạc/Harp): cổ tích êm dịu, ru ngủ — Tấm Cám, Ba cô gái...
+#   - adventure (mạo hiểm vui tươi): phiêu lưu, thần thoại — Alibaba, Thạch Sanh...
+#   - playful (marimba dí dỏm): ngụ ngôn, động vật — Rùa và Thỏ, Dê con và Sói...
+_GENTLE_STORY_HINTS = ("cổ tích", "ru", "êm", "ngủ", "tấm cám", "ba cô gái", "cây khế", "bạch tuyết", "quàng khăn đỏ")
+_ADVENTURE_HINTS = ("phiêu lưu", "thần thoại", "alibaba", "thạch sanh", "thánh gióng", "mạo hiểm", "dũng sĩ")
+_PLAYFUL_HINTS = ("ngụ ngôn", "động vật", "rùa và thỏ", "dê con", "sói", "vui nhộn", "cáo", "kiến")
 
 # Regex bóc tên bài hát sau các cụm "hát bài ...", "mở bài hát ...", "hát ..."
 # Các cụm không phải tên bài hát (bóc nhầm từ câu yêu cầu chung chung)
@@ -162,7 +166,7 @@ def detect_content_mode(message: str) -> dict:
     Returns dict gồm:
         mode: "story" | "song" | None
         song_query: tên bài hát (để Frontend nhúng thẻ YouTube mini) hoặc None
-        bgm_mood: "gentle" | "playful" | None — thể loại nhạc nền phù hợp
+        bgm_mood: "gentle" | "adventure" | "playful" | None — thể loại nhạc nền phù hợp
     """
     lowered = message.lower()
 
@@ -175,11 +179,14 @@ def detect_content_mode(message: str) -> dict:
         return {"mode": "song", "song_query": song_query, "bgm_mood": "playful"}
 
     if any(keyword in lowered for keyword in _STORY_KEYWORDS):
-        bgm_mood = (
-            "playful"
-            if any(hint in lowered for hint in _PLAYFUL_HINTS)
-            else "gentle"
-        )
+        # Ưu tiên: phiêu lưu/thần thoại -> adventure; ngụ ngôn/động vật -> playful;
+        # còn lại (cổ tích êm dịu, ru ngủ) -> gentle
+        if any(hint in lowered for hint in _ADVENTURE_HINTS):
+            bgm_mood = "adventure"
+        elif any(hint in lowered for hint in _PLAYFUL_HINTS):
+            bgm_mood = "playful"
+        else:
+            bgm_mood = "gentle"
         return {"mode": "story", "song_query": None, "bgm_mood": bgm_mood}
 
     return {"mode": None, "song_query": None, "bgm_mood": None}
@@ -223,8 +230,8 @@ class ChatResponse(BaseModel):
     bgm_mood: Optional[str] = Field(
         default=None,
         description=(
-            "Thể loại nhạc nền gợi ý: 'gentle' (truyện cổ tích êm dịu) hoặc "
-            "'playful' (phiêu lưu vui nhộn / bài hát thiếu nhi)."
+            "Thể loại nhạc nền gợi ý: 'gentle' (cổ tích êm dịu/ru ngủ), "
+            "'adventure' (phiêu lưu/thần thoại) hoặc 'playful' (ngụ ngôn động vật / bài hát)."
         ),
     )
     tts_words: list[dict] = Field(

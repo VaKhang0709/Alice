@@ -182,7 +182,7 @@ export default function App() {
     if (avatarStatus === "dancing") {
       startBgm("playful"); // Bài hát thiếu nhi -> nhạc marimba vui nhộn
     } else if (avatarStatus === "storytelling") {
-      startBgm(bgmMood); // Truyện cổ tích -> hộp âm nhạc êm / phiêu lưu -> vui
+      startBgm(bgmMood); // gentle = cổ tích êm / adventure = phiêu lưu / playful = ngụ ngôn
     } else {
       stopBgm();
     }
@@ -343,7 +343,7 @@ export default function App() {
         const backendMood =
           data.mode === "song" ? "song" : data.mode === "story" ? "story" : null;
         setSpeakingMood(pendingMoodRef.current ?? backendMood);
-        if (data.bgm_mood) setBgmMood(data.bgm_mood); // gentle / playful cho nhạc nền
+        if (data.bgm_mood) setBgmMood(data.bgm_mood); // gentle / adventure / playful
         pendingMoodRef.current = null;
         if (data.audio_base64) {
           // Nạp mốc thời gian từng từ (edge-tts WordBoundary) TRƯỚC khi phát:

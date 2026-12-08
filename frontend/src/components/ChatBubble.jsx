@@ -52,7 +52,10 @@ export default function ChatBubble({ message, onReplayAudio, onReplayText }) {
 
           {/* Thẻ phát nhạc YouTube mini khi Bibo vừa hát/mở bài hát cho bé */}
           {!isUser && message.songQuery && (
-            <SongPlayerCard songQuery={message.songQuery} />
+            <SongPlayerCard
+              songQuery={message.songQuery}
+              replyText={message.text} // quét lời bài hát để khớp ĐÚNG video
+            />
           )}
 
           {/* Huy hiệu nhỏ cho biết Bibo đã dùng công cụ nào */}

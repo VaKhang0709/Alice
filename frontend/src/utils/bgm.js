@@ -5,16 +5,21 @@
  *   - CHỈ phát khi Bibo KỂ CHUYỆN (mood "gentle") hoặc HÁT (mood "playful").
  *   - TẮT khi Bibo nói chuyện thường, giải toán, báo thời tiết, tra Wikipedia...
  *
- * 2 thể loại nhạc nền:
- *   - "gentle": hộp âm nhạc êm dịu (truyện cổ tích, ru ngủ) — nốt chậm, âm tam giác.
- *   - "playful": marimba vui nhộn (truyện phiêu lưu, bài hát thiếu nhi) — nhịp nhanh rộn ràng.
+ * 3 thể loại nhạc nền theo ngữ cảnh câu chuyện:
+ *   - "gentle": hộp nhạc nhẹ nhàng / đàn Harp (cổ tích êm dịu, ru ngủ: Tấm Cám,
+ *     Ba cô gái...) — nốt chậm, âm tam giác ngân dài.
+ *   - "adventure": giai điệu mạo hiểm vui tươi (phiêu lưu, thần thoại: Alibaba,
+ *     Thạch Sanh...) — nhịp vừa, âm vuông nhẹ, giai điệu tiến lên.
+ *   - "playful": marimba trong sáng dí dỏm (ngụ ngôn, động vật: Rùa và Thỏ,
+ *     Dê con và Sói... + bài hát thiếu nhi) — nhịp nhanh rộn ràng.
  *
- * Âm lượng ducking ở mức ~22% (20-30%) để không bao giờ át giọng nói của Bibo.
+ * Âm lượng ducking ở mức 12% (10-15%) để giọng kể của Bibo luôn trong trẻo,
+ * nổi bật trên nền nhạc — không bao giờ bị nhạc át tiếng.
  */
 
 import { getSharedAudioContext } from "./audioAnalyzer";
 
-const BGM_VOLUME = 0.22; // Ducking 22%: đủ ấm áp, không lấn giọng Bibo
+const BGM_VOLUME = 0.12; // Ducking 12%: giọng Bibo luôn trong trẻo nhất
 
 // --- 2 bản giai điệu ---
 const MOODS = {
@@ -31,6 +36,21 @@ const MOODS = {
     ],
     bass: [261.63, 196.0, 220.0, 174.61],
     bassVolume: 0.5,
+  },
+  // Phiêu lưu mạo hiểm: nhịp vừa ~150 nốt/phút, âm vuông nhẹ kiểu RPG chibi,
+  // giai điệu thăng dần tiến lên (gợi cảm giác hành trình)
+  adventure: {
+    noteSeconds: 0.4,
+    oscType: "square",
+    decaySeconds: 0.7,
+    melody: [
+      392.0, 523.25, 587.33, 659.25,
+      783.99, 659.25, 587.33, 659.25,
+      523.25, 587.33, 659.25, 783.99,
+      880.0, 783.99, 659.25, 587.33,
+    ],
+    bass: [130.81, 196.0, 146.83, 196.0],
+    bassVolume: 0.4,
   },
   // Marimba vui nhộn: nhịp nhanh ~180 nốt/phút, giai điệu nhảy cóc rộn ràng
   playful: {
@@ -75,10 +95,11 @@ function playNote(frequency, mood, volumeScale = 1) {
 }
 
 /**
- * Bắt đầu nhạc nền theo thể loại, fade-in êm tới mức ducking ~22%.
+ * Bắt đầu nhạc nền theo thể loại, fade-in êm tới mức ducking 12%.
  * Gọi lại với mood khác trong khi đang phát -> chuyển giai điệu mượt mà.
  *
- * @param {"gentle"|"playful"} mood - "gentle" cho truyện cổ tích, "playful" cho hát/phiêu lưu
+ * @param {"gentle"|"adventure"|"playful"} mood - "gentle" cho cổ tích êm dịu,
+ *   "adventure" cho phiêu lưu/thần thoại, "playful" cho ngụ ngôn/hát
  */
 export function startBgm(mood = "gentle") {
   const moodConfig = MOODS[mood] || MOODS.gentle;

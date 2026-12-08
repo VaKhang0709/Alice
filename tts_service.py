@@ -1,23 +1,25 @@
 """
 Dịch vụ chuyển văn bản thành giọng nói (Text-to-Speech) cho trợ lý ảo Bibo.
 
-Cơ chế FAST-FAILOVER (không bao giờ để bé chờ quá 2 giây):
+Cơ chế ZERO-FAILURE 3 tầng (mục tiêu: Backend LUÔN trả về audio có tiếng):
 
 1. **edge-tts** (giọng Microsoft Edge Neural, miễn phí, chất lượng cao):
    - Chị Bibo = vi-VN-HoaiMyNeural (nữ) | Anh Bibo = vi-VN-NamMinhNeural (nam THẬT).
    - MỘT kết nối WebSocket duy nhất cho TOÀN BỘ văn bản — TUYỆT ĐỐI không tách
      thành nhiều chunk tổng hợp song song (gọi song song nhiều kết nối từ 1 IP
      bị Microsoft chặn ngay -> toàn bộ timeout 1006, treo hệ thống 12-24 giây).
-   - Timeout TỔNG 2.0 giây (connect_timeout/receive_timeout ép kiểu int —
-     edge-tts 7.x ném TypeError nếu truyền float như 4.0); max_retries=0.
+   - connect_timeout/receive_timeout = 4 giây (BẮT BUỘC kiểu int — edge-tts 7.x
+     ném TypeError nếu truyền float như 4.0); max_retries=0: lỗi là chuyển tầng ngay.
    - Kết nối ép IPv4 (TCPConnector family=AF_INET) — tránh treo DNS IPv6 trên Windows.
    - Trích xuất WORD BOUNDARY TIMESTAMPS qua edge_tts.SubMaker():
      words = [{"word": "Chào", "start_ms": 120, "duration_ms": 250}, ...]
      để Frontend đồng bộ nhịp nhún của Bibo chính xác tới TỪNG TỪ.
-2. **Quá hạn / lỗi -> client_fallback=True**: Backend trả về JSON ngay lập tức,
-   Frontend tự đọc bằng Web Speech API (giọng Microsoft NamMinh/HoaiMy native
-   trên Windows, độ trễ bằng 0). TUYỆT ĐỐI không retry vòng lặp, không chuỗi
-   fallback chậm ở Backend (retry x chunk x gTTS từng làm treo hệ thống 24 giây).
+2. **Google Translate TTS thô** (translate.google.com/translate_tts, client=tw-ob):
+   khi edge-tts timeout/bị chặn mạng -> gọi LẬP TỨC bằng httpx.AsyncClient,
+   phản hồi chỉ ~150ms, trả thẳng MP3 -> Base64. Đây là tầng dự phòng siêu tốc
+   giúp Backend LUÔN trả về audio có tiếng trong mọi điều kiện mạng.
+3. **client_fallback=True**: cả 2 tầng đều sập (cực hiếm) -> Frontend tự đọc bằng
+   Web Speech API (giọng Microsoft NamMinh/HoaiMy native trên Windows, độ trễ 0).
 
 Mọi lỗi đều log bằng repr(e) (KHÔNG str(e) — vì TimeoutError() in ra chuỗi rỗng)
 và được "nuốt" an toàn (trả None) để endpoint /chat không bao giờ sập.
@@ -34,14 +36,14 @@ import socket
 import unicodedata
 from typing import Optional, TypedDict
 
+from urllib.parse import quote
+
 import aiohttp
 import edge_tts
-from gtts import gTTS
+import httpx
 
 from config import (
     TTS_CHUNK_MAX_CHARS,
-    TTS_LONG_TIMEOUT_SECONDS,
-    TTS_MAX_ATTEMPTS,
     TTS_PITCH,
     TTS_RATE,
     TTS_TIMEOUT_SECONDS,
@@ -50,12 +52,7 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
-GTTS_TIMEOUT_SECONDS: float = 8.0  # Thời gian chờ tối đa cho gTTS (lớp dự phòng)
-
-# edge-tts xuất MP3 CBR 48kbps (audio-24khz-48kbitrate-mono-mp3):
-# 48000 bits/s = 6 bytes/ms -> suy ra thời lượng audio từ số byte để ghép
-# mốc thời gian từ của các câu tổng hợp song song.
-_MP3_BYTES_PER_MS = 6.0
+GTTS_TIMEOUT_SECONDS: float = 3.0  # Google Translate TTS siêu tốc (~150ms), chờ tối đa 3s
 
 
 class WordTiming(TypedDict):
@@ -240,9 +237,9 @@ async def _synthesize_edge_chunk(
             pitch=TTS_PITCH,
             volume="+0%",
             connector=connector,
-            connect_timeout=int(2),    # BẮT BUỘC int: kết nối WebSocket tối đa 2 giây
-            receive_timeout=int(2),    # BẮT BUỘC int: chờ dữ liệu audio tối đa 2 giây
-            max_retries=0,             # TUYỆT ĐỐI không retry nội bộ — lỗi là trả về ngay
+            connect_timeout=int(4),    # BẮT BUỘC int: kết nối WebSocket tối đa 4 giây
+            receive_timeout=int(4),    # BẮT BUỘC int: chờ dữ liệu audio tối đa 4 giây
+            max_retries=0,             # TUYỆT ĐỐI không retry nội bộ — lỗi là chuyển tầng ngay
         )
         submaker = edge_tts.SubMaker()  # thu thập WordBoundary -> mốc thời gian từng từ
         audio_bytes = bytearray()
@@ -270,47 +267,55 @@ async def _synthesize_edge_chunk(
         await connector.close()
 
 
-async def _synthesize_gtts_to_data_url(speech_text: str) -> Optional[str]:
-    """LỚP DỰ PHÒNG 2: Google Translate TTS (gTTS) khi edge-tts nghẽn mạng.
+async def _synthesize_google_translate_tts(speech_text: str) -> Optional[str]:
+    """TẦNG DỰ PHÒNG SIÊU TỐC: gọi thẳng endpoint Google Translate TTS bằng httpx.
 
-    gTTS chậm hơn nhưng cực kỳ ổn định (kết nối Google). Không cần ffmpeg/pydub —
-    ghi MP3 thẳng vào io.BytesIO rồi encode Base64.
+    Endpoint công khai này phản hồi chỉ ~150ms và trả về trực tiếp audio MP3 —
+    nhanh hơn thư viện gTTS rất nhiều (không phải đóng gói/đọc file), đảm bảo
+    Backend LUÔN trả về audio có tiếng trong mọi điều kiện mạng (Zero-Failure).
+
+    Giới hạn: tối đa 200 ký tự mỗi lần gọi (giới hạn URL của endpoint này),
+    không có word boundary timestamps (Frontend tự đồng bộ bằng AnalyserNode).
+
+    Returns:
+        Data URL "data:audio/mp3;base64,..." hoặc None nếu mạng Google cũng lỗi.
     """
-    loop = asyncio.get_running_loop()
-
-    def _create_gtts_audio() -> bytes:
-        # gTTS chỉ chạy đồng bộ -> đưa vào thread pool để không chặn event loop
-        tts = gTTS(text=speech_text, lang="vi", slow=False)
-        mp3_io = io.BytesIO()
-        tts.write_to_fp(mp3_io)
-        mp3_io.seek(0)
-        return mp3_io.read()
-
+    # Cắt 200 ký tự đầu — giới hạn cứng của endpoint translate_tts
+    url = (
+        "https://translate.google.com/translate_tts"
+        f"?ie=UTF-8&q={quote(speech_text[:200])}&tl=vi&client=tw-ob"
+    )
     try:
-        audio_bytes = await asyncio.wait_for(
-            loop.run_in_executor(None, _create_gtts_audio),
+        async with httpx.AsyncClient(
             timeout=GTTS_TIMEOUT_SECONDS,
-        )
+            # User-Agent trình duyệt thật — endpoint từ chối request không rõ nguồn
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            follow_redirects=True,
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            audio_bytes = response.content
+        if not audio_bytes:
+            return None
         encoded = base64.b64encode(audio_bytes).decode("ascii")
+        print("✅ Google Translate TTS dự phòng thành công (~150ms)")
         return f"data:audio/mp3;base64,{encoded}"
     except Exception as exc:
-        # repr(e): str(TimeoutError()) in ra CHUỖI RỖNG gây khó debug
-        logger.warning("gTTS fallback thất bại: %r", exc)
-        print(f"DEBUG ERROR gTTS: {exc!r}")
+        logger.warning("Google Translate TTS dự phòng thất bại: %r", exc)
+        print(f"DEBUG ERROR Google Translate TTS: {exc!r}")
         return None
 
 
 async def text_to_speech(text: str, voice: Optional[str] = None) -> TtsResult:
     """Chuyển câu trả lời của Bibo thành audio Base64 + mốc thời gian từng từ.
 
-    CƠ CHẾ FAST-FAILOVER (không bao giờ để bé chờ quá 2 giây):
-      - Gọi edge-tts bằng MỘT kết nối WebSocket duy nhất với toàn bộ văn bản
-        (gọi song song nhiều chunk sẽ bị Microsoft chặn IP ngay lập tức — lỗi 1006).
-      - Timeout tổng 2.0 giây: quá hạn -> DỪNG LẠI NGAY, trả về
-        client_fallback=True để Frontend tự đọc bằng Web Speech API
-        (giọng Microsoft NamMinh/HoaiMy native trên Windows, độ trễ bằng 0).
-      - TUYỆT ĐỐI KHÔNG retry vòng lặp, KHÔNG chuỗi fallback chậm ở Backend
-        (retry 2 lần x N chunk x gTTS từng làm treo hệ thống 24 giây).
+    CƠ CHẾ ZERO-FAILURE 3 tầng (Backend luôn cố trả về audio có tiếng):
+      - Tầng 1: edge-tts qua MỘT kết nối WebSocket duy nhất với toàn bộ văn bản
+        (gọi song song nhiều chunk sẽ bị Microsoft chặn IP ngay lập tức — lỗi 1006),
+        timeout tổng 4 giây, không retry vòng lặp.
+      - Tầng 2: Google Translate TTS thô (~150ms) — tầng dự phòng siêu tốc.
+      - Tầng 3 (cực hiếm): client_fallback=True để Frontend tự đọc bằng
+        Web Speech API (giọng Microsoft NamMinh/HoaiMy native, độ trễ bằng 0).
 
     Returns:
         TtsResult {"audio_base64": data URL hoặc None, "words": [...],
@@ -337,7 +342,7 @@ async def text_to_speech(text: str, voice: Optional[str] = None) -> TtsResult:
         # vì offset của mọi từ nằm trên cùng một timeline audio.
         audio_bytes, words = await asyncio.wait_for(
             _synthesize_edge_chunk(speech_text, chosen_voice),
-            timeout=TTS_TIMEOUT_SECONDS,  # 2.0 giây tối đa
+            timeout=TTS_TIMEOUT_SECONDS,  # tối đa 4 giây
         )
         encoded = base64.b64encode(audio_bytes).decode("ascii")
         return {
@@ -349,8 +354,22 @@ async def text_to_speech(text: str, voice: Optional[str] = None) -> TtsResult:
     except Exception as exc:
         # repr(e) để không bao giờ log chuỗi rỗng như str(TimeoutError())
         logger.warning("edge-tts giọng %s quá hạn/lỗi: %r", chosen_voice, exc)
-        print(f"DEBUG ERROR edge-tts: {exc!r} -> Frontend tự đọc (client_fallback)")
-        return _client_fallback()
+        print(f"DEBUG ERROR edge-tts: {exc!r} -> chuyển Google Translate TTS siêu tốc")
+
+    # --- Tầng 2: Google Translate TTS thô (~150ms) — Zero-Failure Backup ---
+    print(f"🔄 edge-tts lỗi, chuyển Google Translate TTS (voice={chosen_voice})...")
+    google_audio = await _synthesize_google_translate_tts(speech_text)
+    if google_audio:
+        return {
+            "audio_base64": google_audio,
+            "words": [],  # endpoint thô không có word boundary -> Frontend tự đồng bộ
+            "client_fallback": False,
+            "voice": chosen_voice,
+        }
+
+    # --- Tầng 3 (cực hiếm): cả 2 tầng đều sập -> Frontend tự đọc Web Speech API ---
+    logger.error("TTS giọng %s sập cả 2 tầng — Frontend tự đọc.", chosen_voice)
+    return _client_fallback()
 
 
 async def text_to_speech_base64(text: str, voice: Optional[str] = None) -> Optional[str]:

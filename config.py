@@ -131,7 +131,7 @@ TTS_PITCH: str = os.getenv("TTS_PITCH", "+0Hz").strip()     # Cao độ gốc c�
 # sẽ bị Microsoft chặn IP ngay lập tức!). Quá 2 giây không có audio -> dừng lại
 # NGAY và báo Frontend tự đọc bằng Web Speech API (độ trễ bằng 0, không bao giờ
 # để bé chờ 12-24 giây). KHÔNG retry, KHÔNG gọi chuỗi fallback chậm ở Backend.
-TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "2.0"))
+TTS_TIMEOUT_SECONDS: float = float(os.getenv("TTS_TIMEOUT_SECONDS", "4.0"))  # tối đa 4 giây (kiểu int khi truyền edge-tts)
 # Giữ lại cho tương thích ngược (không còn dùng trong luồng chính).
 TTS_LONG_TIMEOUT_SECONDS: float = float(os.getenv("TTS_LONG_TIMEOUT_SECONDS", "12"))
 TTS_CHUNK_MAX_CHARS: int = int(os.getenv("TTS_CHUNK_MAX_CHARS", "140"))

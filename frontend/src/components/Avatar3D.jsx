@@ -170,33 +170,53 @@ function useProceduralMotion(bodyRef, status, options = {}) {
       body.rotation.y = Math.atan2(Math.sin(body.rotation.y), Math.cos(body.rotation.y));
     }
 
-    // ---------- DANCING / SINGING: nhảy múa THEO NĂNG LƯỢNG giọng hát ----------
-    // Khi bài hát có khoảng nghỉ -> năng lượng về 0 -> Bibo đứng yên (không nhảy máy móc).
+    // ---------- DANCING / SINGING: nhịp điệu LIÊN TỤC, mượt như phim hoạt hình ----------
+    // Khử hoàn toàn rời rạc/giật khựng: mọi chuyển động là sóng sin điều hòa và
+    // TẤT CẢ đều truyền qua MathUtils.damp(current, target, 8, delta) để từng
+    // khung hình chuyển tiếp mềm mại, liên kết nhịp điệu (không nhảy cóc theo
+    // năng lượng âm thanh — vốn gây khựng mỗi khi bài hát có khoảng nghỉ).
     if (status === "dancing") {
-      const voiceNow = getMouthLevel();
-      const energy = Math.min(1, voiceNow * 2.2); // 0 khi im lặng -> 1 khi hát to
-      const beat = Math.abs(Math.sin(t * 4.2)) * energy; // nhịp nhảy theo năng lượng thật
+      // Nghiêng người nhịp nhàng qua lại ~0.64 nhịp/giây, biên độ ~4.6°
+      const targetRotZ = Math.sin(t * 4.0) * 0.08;
+      // Nhún nảy hình sin êm ái: 0.02 -> 0.08, luôn trong vùng an toàn của clamp
+      const targetPosY = baseY + clampYOffset(0.02 + Math.abs(Math.sin(t * 4.0)) * 0.06);
+      // Quay người duyên dáng theo nhịp chậm
+      const targetRotYDance = Math.sin(t * 2.0) * 0.25;
 
       body.rotation.x = MathUtils.damp(body.rotation.x, 0, 8, delta);
-      body.rotation.z = Math.sin(t * 4.2) * 0.08 * energy;
-      body.rotation.y = Math.sin(t * 2.1) * 0.45 * energy;
-      body.position.y = baseY + clampYOffset(beat * 0.16);
+      body.rotation.z = MathUtils.damp(body.rotation.z, targetRotZ, 8, delta);
+      body.rotation.y = MathUtils.damp(body.rotation.y, targetRotYDance, 8, delta);
+      body.position.y = MathUtils.damp(body.position.y, targetPosY, 8, delta);
 
-      scaleY = 1 + beat * 0.08;
-      scaleXZ = 1 - beat * 0.05;
+      // Nhịp thở/bung ngực theo câu hát: sóng sin nhanh gấp đôi, biên độ ±4%
+      scaleY = 1.0 + Math.sin(t * 8.0) * 0.04;
+      scaleXZ = 1 - (scaleY - 1) * 0.6; // bù trừ cho thân không bị méo
       body.scale.set(scaleXZ, scaleY, scaleXZ);
 
-      // Khung xương: vỗ cánh + đầu nhún CHỈ khi đang cất tiếng hát
+      // Khung xương: vỗ cánh tí hon + đầu nhún + đuôi vẫy — tất cả qua damp(8)
       const rest = restPoseRef.current;
       if (bones && rest) {
-        const wingFlap = Math.sin(t * 12) * WING_FLAP_MAX * 0.85 * energy;
-        if (bones.wingL && rest.wingL) bones.wingL.rotation.z = rest.wingL.z + wingFlap;
-        if (bones.wingR && rest.wingR) bones.wingR.rotation.z = rest.wingR.z - wingFlap;
+        // Vỗ cánh tí hon theo bài hát: 0.1 ± 0.08 rad (~5.7° ± 4.6°)
+        const targetWingRot = 0.1 + Math.sin(t * 6.0) * 0.08;
+        if (bones.wingL && rest.wingL) {
+          bones.wingL.rotation.z = MathUtils.damp(
+            bones.wingL.rotation.z, rest.wingL.z + targetWingRot, 8, delta,
+          );
+        }
+        if (bones.wingR && rest.wingR) {
+          bones.wingR.rotation.z = MathUtils.damp(
+            bones.wingR.rotation.z, rest.wingR.z - targetWingRot, 8, delta,
+          );
+        }
         if (bones.head && rest.head) {
-          bones.head.rotation.x = rest.head.x + Math.sin(t * 4.2) * 0.18 * energy;
+          bones.head.rotation.x = MathUtils.damp(
+            bones.head.rotation.x, rest.head.x + Math.sin(t * 4.0) * 0.12, 8, delta,
+          );
         }
         if (bones.tail && rest.tail) {
-          bones.tail.rotation.y = rest.tail.y + Math.sin(t * 9) * 0.3 * energy;
+          bones.tail.rotation.y = MathUtils.damp(
+            bones.tail.rotation.y, rest.tail.y + Math.sin(t * 6.0) * 0.2, 8, delta,
+          );
         }
       }
       return;
